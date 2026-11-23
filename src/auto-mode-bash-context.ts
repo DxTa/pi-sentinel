@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { relative } from "node:path";
 
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import { bashInnerCommands, splitBashSegments } from "./bash-segments.js";
 import { extractAllNetworkTargets } from "./network/domain-extractor.js";
@@ -72,7 +72,11 @@ const LOOPBACK_WITH_USERINFO = /:\/\/[^\s/]*@/;
 const DIRECTORY_CHANGE_TARGET = /(?:^|[\s;&|(){`$])(?:cd|pushd)(?:\s+(\S+))?(?=\s|$)/g;
 const DIRECTORY_CHANGE = /(?:^|[\s;&|(){`$])(?:cd|pushd)(?:\s|$)/;
 const LOOPBACK_TARGET = /^(?:localhost|127\.0\.0\.1|\[?::1\]?)(?::\d+)?$/;
-const UNRESOLVABLE_CD = new RegExp("^[-~$]");
+const UNRESOLVABLE_CD = new RegExp("^[-$]|^~[^/]");
+/** `~` and `~/...` name the home directory; `~user`, `-` and `$VAR` cannot be resolved here. */
+function expandHome(target: string): string {
+  return target === "~" || target.startsWith("~/") ? join(homedir(), target.slice(1)) : target;
+}
 
 /** `cd` with no slash (`cd ..`, bare `cd`, `cd -`) escapes path extraction; check it directly. */
 function cdLeavesWorkspace(command: string, cwd: string | undefined, literalCdAllowed = false): boolean {
@@ -85,14 +89,14 @@ function cdLeavesWorkspace(command: string, cwd: string | undefined, literalCdAl
     if (!literalCdAllowed) return DIRECTORY_CHANGE.test(text);
     // Every cd or pushd word must name a literal directory inside the workspace.
     return [...text.matchAll(DIRECTORY_CHANGE_TARGET)].some((match) => {
-      const target = match[1];
+      const target = match[1] && expandHome(match[1]);
       return !target || UNRESOLVABLE_CD.test(target) || !isPathWithinCanonicalWorkingDirectory(resolve(cwd, target), cwd);
     });
   }
   for (const part of inner.commands) {
     const cd = part.match(CD_COMMAND);
     if (!cd) continue;
-    const target = cd[1];
+    const target = cd[1] && expandHome(cd[1]);
     if (!target || UNRESOLVABLE_CD.test(target)) return true;
     dir = resolve(dir, target);
     if (!isPathWithinCanonicalWorkingDirectory(dir, cwd)) return true;
@@ -103,7 +107,7 @@ function cdLeavesWorkspace(command: string, cwd: string | undefined, literalCdAl
 }
 
 /** A quoted-delimiter heredoc written with `cat >` is file data: bash never runs its body. */
-const DATA_HEREDOC_BODY = /^(\s*cat\s+>[^\n]*<<\s*'(\w+)'[^\n]*\n)[\s\S]*?^\2[ \t]*$/gm;
+const DATA_HEREDOC_BODY = /((?:^|[;&|(])\s*cat\s+>[^\n]*<<\s*'(\w+)'[^\n]*\n)[\s\S]*?^\2[ \t]*$/gm;
 
 /** Heredoc bodies that cannot execute are not scanned for network targets. */
 function withoutDataHeredocBodies(command: string): string {
@@ -117,6 +121,8 @@ export function buildAutoModeBashContext(
   cwd: string | undefined,
 ): AutoModeBashContext {
   let workspaceLocal = Boolean(cwd);
+  // A quoted-delimiter heredoc body is file data, so its text is not shell syntax or an operand.
+  const analyzed = withoutDataHeredocBodies(command);
   let hardRuleHit = false;
   const replacements: Array<[token: string, safePath: string]> = [];
   const systemBins = systemBinUses(command);
@@ -136,8 +142,10 @@ export function buildAutoModeBashContext(
     const workspacePath = !dynamicPath && !networkAddress
       ? cwd ? isPathWithinCanonicalWorkingDirectory(token, cwd) : false
       : false;
-    hardRuleHit = hardRuleHit || sensitivePath;
-    workspaceLocal = workspaceLocal ? workspacePath : false;
+    // A token that appears only inside a quoted heredoc body is file data, not an operand.
+    const operand = analyzed.includes(token);
+    hardRuleHit = hardRuleHit || (operand && sensitivePath);
+    if (operand) workspaceLocal = workspaceLocal ? workspacePath : false;
 
     const safePath = sensitivePath
       ? SENSITIVE_PATH

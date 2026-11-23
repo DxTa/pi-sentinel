@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import * as yoloModeModule from "./yolo-mode";
 import {
@@ -9,6 +12,11 @@ import {
   shouldAutoApproveForwardedPermissionRequest,
   shouldAutoApprovePermissionState,
 } from "./yolo-mode";
+
+// An unresolvable kubeconfig counts as remote, so these tests do not read the developer's ~/.kube/config.
+beforeEach(() => {
+  process.env.KUBECONFIG = join(tmpdir(), "yolo-test-no-kubeconfig.yaml");
+});
 
 const yoloConfig = {
   debugLog: false,
@@ -315,6 +323,79 @@ describe("yoloAskReason", () => {
   });
 });
 
+describe("secret printing", () => {
+  const asks = (command: string) => matchesYoloAskBashPattern({ toolName: "bash", command } as never, yoloConfig as never);
+
+  it.each([
+    "security find-generic-password -s 'gh:nestai.ghe.com' -w",
+    "security find-generic-password -g -s 'gh:nestai.ghe.com'",
+    "security dump-keychain",
+    "gh auth token --hostname nestai.ghe.com",
+    "gh auth status -t",
+    "gh auth status --show-token",
+  ])("blocks %s because it prints a stored secret", (command) => {
+    expect(asks(command)).toBe(true);
+    expect(yoloModeModule.yoloAskReason(command, yoloConfig as never)).toMatch(/never prints a stored secret/);
+  });
+
+  it.each([
+    "security find-generic-password -s 'gh:nestai.ghe.com'",
+    "gh auth status",
+    "gh pr view 111 --comments -R nestai-internal/ai.platform.ingestion-os",
+  ])("does not block %s", (command) => {
+    expect(asks(command)).toBe(false);
+  });
+});
+
+describe("local kube only", () => {
+  const local = (command: string) => yoloModeModule.isLocalKubeOnly(command);
+  const kubeFile = join(mkdtempSync(join(tmpdir(), "yolo-local-kube-")), "config");
+  writeFileSync(kubeFile, `current-context: gke-prod
+clusters:
+- name: rd-cluster
+  cluster: {server: "https://127.0.0.1:6443"}
+- name: gke-cluster
+  cluster: {server: "https://gke.example.com"}
+contexts:
+- name: rancher-desktop
+  context: {cluster: rd-cluster, user: u}
+- name: gke-prod
+  context: {cluster: gke-cluster, user: u}
+`);
+
+  beforeEach(() => {
+    process.env.KUBECONFIG = kubeFile;
+  });
+
+  it.each([
+    "kubectl --context rancher-desktop get pods",
+    "kubectl --context rancher-desktop apply -f x.yaml",
+    "kubectl --context rancher-desktop exec -it p -- sh",
+    "cd /repo && kubectl --context rancher-desktop cp /home/u/data pod:/data",
+    "kubectl --context rancher-desktop get pods 2>&1 | head -5",
+    "echo '== kube'; kubectl --context rancher-desktop get pods",
+    "tilt --port 10350 get uiresource -o name",
+    "tilt logs -f api",
+  ])("is local-only: %s", (command) => {
+    expect(local(command)).toBe(true);
+  });
+
+  it.each([
+    "kubectl get pods",
+    "kubectl --context rancher-desktop apply -f x.yaml && rm -rf /tmp/y",
+    "kubectl --context rancher-desktop get pods > ~/.ssh/config",
+    "KUBECONFIG=/tmp/x.yaml kubectl --context rancher-desktop get pods",
+    "kubectl --context rancher-desktop -s https://gke.example.com get pods",
+    "kubectl --context \"$CTX\" get pods",
+    "echo hi",
+    "bash -c 'kubectl --context rancher-desktop get pods'",
+    "tilt up",
+    "tilt --port 10350 get uiresource -o name && tilt up",
+  ])("is not local-only: %s", (command) => {
+    expect(local(command)).toBe(false);
+  });
+});
+
 describe("canResolveAskPermissionRequest", () => {
   it("returns false for matching bash yolo exceptions when no prompt path exists", () => {
     expect(
@@ -380,5 +461,125 @@ describe("gateNonExplicitAllowForAuto", () => {
     }
     expect(gateNonExplicitAllowForAuto("auto", check("ask", "builtin")).state).toBe("ask");
     expect(gateNonExplicitAllowForAuto("auto", check("deny", "builtin")).state).toBe("deny");
+  });
+});
+
+describe("kube writes follow the target cluster", () => {
+  const kubeDir = mkdtempSync(join(tmpdir(), "yolo-kube-"));
+  const mixed = join(kubeDir, "mixed.yaml");
+  writeFileSync(mixed, `current-context: gke-prod
+clusters:
+- name: rd-cluster
+  cluster: {server: "https://127.0.0.1:6443"}
+- name: gke-cluster
+  cluster: {server: "https://gke.example.com"}
+contexts:
+- name: rd
+  context: {cluster: rd-cluster, user: u}
+- name: gke-prod
+  context: {cluster: gke-cluster, user: u}
+`);
+  const missing = join(kubeDir, "missing.yaml");
+  const savedKubeconfig = process.env.KUBECONFIG;
+
+  beforeEach(() => {
+    process.env.KUBECONFIG = mixed;
+  });
+
+  afterEach(() => {
+    if (savedKubeconfig === undefined) delete process.env.KUBECONFIG;
+    else process.env.KUBECONFIG = savedKubeconfig;
+  });
+
+  const asks = (command: string) => matchesYoloAskBashPattern({ toolName: "bash", command }, yoloConfig as never);
+
+  it.each([
+    "kubectl --context rd apply -f x.yaml",
+    "kubectl --context=rd delete pod a",
+  ])("does not ask for %s on a local cluster", (command) => {
+    expect(asks(command)).toBe(false);
+  });
+
+  it.each([
+    "kubectl apply -f x.yaml",
+    "kubectl --context gke-prod delete pod a",
+  ])("asks for %s on a remote cluster", (command) => {
+    expect(asks(command)).toBe(true);
+  });
+
+  it("asks when the target cannot be resolved", () => {
+    process.env.KUBECONFIG = missing;
+    expect(asks("kubectl --context rd apply -f x.yaml")).toBe(true);
+  });
+
+  it("asks when the command sets a kubeconfig, even one that resolves local", () => {
+    expect(asks(`KUBECONFIG=${mixed} kubectl --context rd apply -f x.yaml`)).toBe(true);
+  });
+
+  it("still lets kubectl reads through on a remote cluster", () => {
+    expect(asks("kubectl --context gke-prod get pods")).toBe(false);
+  });
+
+  it.each([
+    "kubectl --context rd -s https://gke.example.com apply -f x.yaml",
+    "kubectl --server=https://gke.example.com --context rd apply -f x.yaml",
+    "kubectl --cluster gke-cluster --context rd delete pod a",
+  ])("asks for %s because a server override is not the kubeconfig target", (command) => {
+    expect(asks(command)).toBe(true);
+  });
+
+  it.each([
+    ["helm install r chart", true],
+    ["helm upgrade r chart", true],
+    ["helm uninstall r", true],
+    ["helm list", false],
+    ["helm --kube-context rd install r chart", false],
+  ])("helm write gate for %s on the current remote cluster", (command, expected) => {
+    expect(asks(command)).toBe(expected);
+  });
+
+  it.each([
+    ["argo --context rd submit wf.yaml", false],
+    ["argo submit wf.yaml", true],
+    ["argo delete wf1", true],
+    ["argo list", false],
+    ["argo --argo-server argo.example.com submit wf.yaml", true],
+  ])("argo write gate for %s", (command, expected) => {
+    expect(asks(command)).toBe(expected);
+  });
+
+  it("explains a remote helm write", () => {
+    expect(yoloModeModule.yoloAskReason("helm upgrade r chart", yoloConfig as never)).toMatch(/^helm upgrade: /);
+  });
+
+  it("explains a remote argo write", () => {
+    expect(yoloModeModule.yoloAskReason("argo submit wf.yaml", yoloConfig as never)).toMatch(/^argo submit: /);
+  });
+
+  it("explains how to target the local cluster for a remote kubectl write", () => {
+    expect(yoloModeModule.yoloAskReason("kubectl cp a.txt ns/pod:/tmp/a.txt", yoloConfig as never)).toMatch(/^kubectl cp: .*--context rancher-desktop/);
+  });
+
+  it.each([
+    "helm --burst-limit 100 install r chart",
+    "argo --cluster prod submit wf.yaml",
+    "argo cluster-template create wf.yaml",
+    "argo cron -n prod create wf.yaml",
+  ])("asks for %s when unrecognized flags hide the verb", (command) => {
+    expect(asks(command)).toBe(true);
+  });
+
+  it.each(["helm list -n prod", "argo cron -n prod list", "argo template get t1"])("does not ask for the read %s", (command) => {
+    expect(asks(command)).toBe(false);
+  });
+
+  it("keeps the kubectl write ask outside yolo mode, even on a local cluster", () => {
+    const auto = { ...yoloConfig, mode: "auto" } as never;
+    expect(matchesYoloAskBashPattern({ toolName: "bash", command: "kubectl --context rd apply -f x.yaml" }, auto)).toBe(true);
+  });
+
+  it("adds no helm or argo ask outside yolo mode", () => {
+    const auto = { ...yoloConfig, mode: "auto" } as never;
+    expect(matchesYoloAskBashPattern({ toolName: "bash", command: "helm upgrade r chart" }, auto)).toBe(false);
   });
 });

@@ -151,9 +151,16 @@ describe("promptSandboxGrant in yolo", () => {
   ])("denies %s without a dialog", async (_name, overrides) => {
     const select = vi.fn(async () => "Allow once");
     await expect(promptSandboxGrant(ctx(select), { command: "c", change: change(overrides) }))
-      .resolves.toEqual({ action: "deny" });
+      .resolves.toMatchObject({ action: "deny" });
     expect(select).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith("sandbox_request.yolo_denied", expect.anything());
+  });
+
+  it("tells the model why a yolo credential denial happened and how to split the command", async () => {
+    const result = await promptSandboxGrant(ctx(), { command: "c", change: change({ type: "path", mode: "ro", authKind: "kube-auth" }) });
+    expect(result.reason).toMatch(/Yolo never grants credential access/);
+    expect(result.reason).toMatch(/own command/);
+    expect(result.reason).not.toMatch(/user/i);
   });
 
   it("grants unscanned folders for the session so bash is not blocked on every command", async () => {
@@ -172,7 +179,7 @@ describe("promptSandboxGrant in yolo", () => {
   ])("denies a path request with %s", async (_name, extra) => {
     const select = vi.fn(async () => "Allow once");
     await expect(promptSandboxGrant(ctx(select), { command: "c", change: change({ type: "path", mode: "ro", values: ["/x"] }), ...extra }))
-      .resolves.toEqual({ action: "deny" });
+      .resolves.toMatchObject({ action: "deny" });
     expect(select).not.toHaveBeenCalled();
   });
 });

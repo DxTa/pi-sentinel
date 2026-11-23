@@ -16,6 +16,8 @@ export interface SandboxPromptResult {
   duration?: GrantDuration;
   /** Persistence scope for "always" approvals. */
   scope?: "workspace" | "global";
+  /** Why a denial happened, for the model. Set by yolo, which never grants credential access. */
+  reason?: string;
 }
 
 export interface SandboxPromptDetails {
@@ -65,7 +67,11 @@ function resolveYolo(details: SandboxPromptDetails): SandboxPromptResult {
       && (details.allowPersistentScopes !== false || details.unscannedRoots === true)
       && !change.authKind);
   const duration = details.unscannedRoots && !details.yoloHostRerun ? "session" : "once";
-  const result: SandboxPromptResult = grantable ? { action: "allow", duration } : { action: "deny" };
+  const result: SandboxPromptResult = grantable
+    ? { action: "allow", duration }
+    : { action: "deny", reason: change.authKind
+      ? "Yolo never grants credential access. Run the step that needs this config as its own command: no && or ; chaining, no pipes, no redirects, and an explicit local --context."
+      : "Yolo does not grant this sandbox change." };
   yoloHooks?.log(grantable ? "sandbox_request.yolo_granted_once" : "sandbox_request.yolo_denied", {
     type: change.type,
     mode: change.mode ?? null,

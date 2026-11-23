@@ -78,7 +78,8 @@
     "@vscode/ripgrep": "1.18.0",
     "onnxruntime-node": "^1.30.0",
     "tree-sitter-bash": "0.25.1",
-    "web-tree-sitter": "0.26.9"
+    "web-tree-sitter": "0.26.9",
+    "yaml": "2.9.0"
   },
   "scripts": {
     "check": "tsc --noEmit",

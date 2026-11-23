@@ -21,6 +21,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 afterEach(async () => {
   delete process.env.PI_CODING_AGENT_DIR;
   delete process.env.PI_SENTINEL_AUTO_SOCKET;
+  delete process.env.KUBECONFIG;
   await Promise.all(workers.splice(0).map((worker) => worker.close()));
   await Promise.all(tempPaths.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
@@ -96,6 +97,10 @@ async function setup(
   const agentDir = await makeTempDir("pi-yolo-agent-");
   const projectDir = await makeTempDir("pi-yolo-project-");
   process.env.PI_CODING_AGENT_DIR = agentDir;
+  // An empty kubeconfig: the host's current context must not decide whether kubectl targets a local cluster.
+  const kubeconfig = path.join(agentDir, "kubeconfig");
+  await writeFile(kubeconfig, "");
+  process.env.KUBECONFIG = kubeconfig;
   if (mode === "yolo" || mode === "auto") {
     // A classifier that never finishes loading: requests that reach it fail closed and prompt, with no real model.
     const socketPath = path.join(agentDir, "auto.sock");

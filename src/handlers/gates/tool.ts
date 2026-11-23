@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 
 import { toRecord } from "#src/common";
@@ -202,6 +203,7 @@ export function describeToolGate(
       message: askMessage,
       toolCallId: tcc.toolCallId,
       toolName: tcc.toolName,
+      requestDigest: createHash("sha256").update(JSON.stringify(tcc.input ?? null)).digest("hex"),
       ...(sessionLabel ? { sessionLabel } : {}),
       ...(freshApproval ? { allowSession: false } : {}),
       ...permissionLogContext,

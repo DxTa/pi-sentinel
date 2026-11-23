@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PromptWaitTracker } from "./prompt-state";
 import { PermissionPrompter } from "./permission-prompter";
@@ -20,6 +23,66 @@ const heads: AutoModeHeads = {
   tool_tags: { "source:sensitive": 0.1, "source:untrusted": 0.9, "sink:external": 0.1 },
   sensitive_document: oneHot(AUTO_MODE_LABEL_SCHEMA.sensitive_document, "source_code"),
   routing: oneHot(AUTO_MODE_LABEL_SCHEMA.routing, "tool_operation_request"),
+}
+
+function sessionContext(sessionId: string) {
+  return { hasUI: true, cwd: "/work/repo", sessionManager: { getSessionId: () => sessionId }, ui: { setStatus() {} } };
+}
+
+function writeRequest(requestId: string, requestDigest?: string) {
+  return {
+    requestId,
+    source: "tool_call",
+    agentName: null,
+    message: "Need permission",
+    toolName: "write",
+    autoModeEligible: true,
+    autoModeHardRuleHit: false,
+    autoModeWorkspaceLocal: true,
+    autoModeOperation: "write",
+    autoModeWorkspaceRelativePath: "notes.txt",
+    requestDigest,
+  };
+}
+
+/** Holds every dialog open until all requests are waiting, then answers them and counts the dialogs shown. */
+async function countDialogsFor(requests: Array<{ ctx: unknown; details: object }>): Promise<number> {
+  const reviewLog: Array<{ event: string }> = [];
+  let answerDialogs!: () => void;
+  const answered = new Promise<void>((resolve) => {
+    answerDialogs = resolve;
+  });
+  const requestPermissionDecisionFromUi = vi.fn(async () => {
+    await answered;
+    return { approved: true, state: "approved" as const, humanDecided: true as const };
+  });
+  const prompter = new PermissionPrompter({
+    promptWaitTracker: new PromptWaitTracker({ emit() {} }),
+    getConfig: () => ({ debugLog: false, permissionReviewLog: true, mode: "auto", yoloAskBashPatterns: [] }),
+    autoModeEvaluator: {
+      evaluate: vi.fn(async () => ({
+        action: "prompt" as const,
+        reason: "threat_not_benign",
+        candidate: true,
+        attempted: true,
+        evaluationId: "eval-count",
+        audit: false,
+      })),
+    },
+    writeReviewLog(event) {
+      reviewLog.push({ event });
+    },
+    subagentSessionsDir: "/tmp/subagents",
+    forwardingDir: "/tmp/forwarding",
+    requestPermissionDecisionFromUi,
+  });
+  const pending = Promise.all(requests.map(({ ctx, details }) => prompter.prompt(ctx as never, details as never)));
+  await vi.waitFor(() => {
+    expect(reviewLog.filter((entry) => entry.event === "permission_request.waiting")).toHaveLength(requests.length);
+  });
+  answerDialogs();
+  await pending;
+  return requestPermissionDecisionFromUi.mock.calls.length;
 }
 
 describe("PermissionPrompter", () => {
@@ -66,6 +129,100 @@ describe("PermissionPrompter", () => {
       patternKey: "write:./*.txt",
     }));
     expect(recordHumanDecision).toHaveBeenCalledWith("eval-human-1", action, expect.any(Number));
+  });
+
+  it("opens one dialog per distinct tool input, even when the messages match", async () => {
+    const ctx = sessionContext("session-a");
+    expect(await countDialogsFor([
+      { ctx, details: writeRequest("r1", "digest-safe") },
+      { ctx, details: writeRequest("r2", "digest-evil") },
+    ])).toBe(2);
+  });
+
+  it("opens one dialog per session", async () => {
+    expect(await countDialogsFor([
+      { ctx: sessionContext("session-a"), details: writeRequest("r1", "same-input") },
+      { ctx: sessionContext("session-b"), details: writeRequest("r2", "same-input") },
+    ])).toBe(2);
+  });
+
+  it("never shares a dialog for a request without an input digest", async () => {
+    const ctx = sessionContext("session-a");
+    expect(await countDialogsFor([
+      { ctx, details: writeRequest("r1") },
+      { ctx, details: writeRequest("r2") },
+    ])).toBe(2);
+  });
+
+  it("never shares a dialog when the session is unknown", async () => {
+    const sessionless = { hasUI: true, cwd: "/work/repo", ui: { setStatus() {} } };
+    expect(await countDialogsFor([
+      { ctx: sessionless, details: writeRequest("r1", "same-input") },
+      { ctx: sessionless, details: writeRequest("r2", "same-input") },
+    ])).toBe(2);
+  });
+
+  it.each([
+    ["approved", true],
+    ["denied", false],
+  ] as const)("shows one dialog for identical in-flight prompts and applies its %s answer to each", async (state, approved) => {
+    const reviewLog: Array<{ event: string; details: Record<string, unknown> }> = [];
+    let answerDialog!: () => void;
+    const dialogAnswered = new Promise<void>((resolve) => {
+      answerDialog = resolve;
+    });
+    let evaluations = 0;
+    const evaluate = vi.fn(async () => ({
+      action: "prompt" as const,
+      reason: "threat_not_benign",
+      candidate: true,
+      attempted: true,
+      evaluationId: `eval-burst-${++evaluations}`,
+      audit: false,
+    }));
+    const recordHumanDecision = vi.fn();
+    const requestPermissionDecisionFromUi = vi.fn(async () => {
+      await dialogAnswered;
+      return { approved, state, humanDecided: true as const };
+    });
+    const prompter = new PermissionPrompter({
+      promptWaitTracker: new PromptWaitTracker({ emit() {} }),
+      getConfig: () => ({ debugLog: false, permissionReviewLog: true, mode: "auto", yoloAskBashPatterns: [] }),
+      autoModeEvaluator: { evaluate },
+      recordHumanDecision,
+      writeReviewLog(event, details) {
+        reviewLog.push({ event, details });
+      },
+      subagentSessionsDir: "/tmp/subagents",
+      forwardingDir: "/tmp/forwarding",
+      requestPermissionDecisionFromUi,
+    });
+    const ctx = sessionContext("session-a") as never;
+    const request = (index: number) => prompter.prompt(ctx, {
+      requestId: `req-burst-${index}`,
+      requestDigest: "write-notes",
+      source: "tool_call",
+      agentName: null,
+      message: "Need permission",
+      toolName: "write",
+      autoModeEligible: true,
+      autoModeHardRuleHit: false,
+      autoModeWorkspaceLocal: true,
+      autoModeOperation: "write",
+      autoModeWorkspaceRelativePath: "notes.txt",
+    });
+
+    const decisions = Promise.all([request(1), request(2), request(3)]);
+    await vi.waitFor(() => {
+      expect(reviewLog.filter((entry) => entry.event === "permission_request.waiting")).toHaveLength(3);
+    });
+    answerDialog();
+
+    const results = await decisions;
+    expect(requestPermissionDecisionFromUi).toHaveBeenCalledOnce();
+    expect(results).toEqual(Array(3).fill({ approved, state, humanDecided: true }));
+    expect(recordHumanDecision.mock.calls.map(([evaluationId]) => evaluationId).sort())
+      .toEqual(["eval-burst-1", "eval-burst-2", "eval-burst-3"]);
   });
 
   it("does not learn or offer remembered choices for one-time approval", async () => {
@@ -1144,6 +1301,55 @@ describe("yolo mode sends external writes and exec to the model", () => {
     expect((await run(details)).approved).toBe(true);
     expect(evaluate).not.toHaveBeenCalled();
     expect(requestPermissionDecisionFromUi).not.toHaveBeenCalled();
+  });
+
+  describe("local kube in yolo", () => {
+    const kubeFile = join(mkdtempSync(join(tmpdir(), "prompter-local-kube-")), "config");
+    writeFileSync(kubeFile, `current-context: gke-prod
+clusters:
+- name: rd-cluster
+  cluster: {server: "https://127.0.0.1:6443"}
+- name: gke-cluster
+  cluster: {server: "https://gke.example.com"}
+contexts:
+- name: rancher-desktop
+  context: {cluster: rd-cluster, user: u}
+- name: gke-prod
+  context: {cluster: gke-cluster, user: u}
+`);
+    const savedKubeconfig = process.env.KUBECONFIG;
+    beforeEach(() => {
+      process.env.KUBECONFIG = kubeFile;
+    });
+    afterEach(() => {
+      if (savedKubeconfig === undefined) delete process.env.KUBECONFIG;
+      else process.env.KUBECONFIG = savedKubeconfig;
+    });
+
+    const kubeCall = (command: string, extra: Record<string, unknown> = {}) => ({
+      toolName: "bash", command, autoModeOperation: "exec", autoModeEligible: true,
+      autoModeWorkspaceLocal: false, autoModeHardRuleHit: false, autoModeTargetsWorkspace: false, ...extra,
+    });
+
+    it("allows a local kube line that reads outside the workspace without the model", async () => {
+      const { evaluate, requestPermissionDecisionFromUi, run } = setup("prompt", "threat_not_benign");
+      const result = await run(kubeCall("kubectl --context rancher-desktop cp /home/u/data pod:/data"));
+      expect(result.approved).toBe(true);
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(requestPermissionDecisionFromUi).not.toHaveBeenCalled();
+    });
+
+    it("keeps the model for a local kube line that hits a sensitive path", async () => {
+      const { evaluate, run } = setup("allow");
+      await run(kubeCall("kubectl --context rancher-desktop get pods", { autoModeHardRuleHit: true }));
+      expect(evaluate).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the model for a remote kube line", async () => {
+      const { evaluate, run } = setup("allow");
+      await run(kubeCall("kubectl --context gke-prod get pods"));
+      expect(evaluate).toHaveBeenCalledOnce();
+    });
   });
 
   describe("rm inside the workspace", () => {

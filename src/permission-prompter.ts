@@ -25,6 +25,7 @@ import {
   matchesBashAskPattern,
   isRemovalOnlyAsk,
   matchesYoloAskBashPattern,
+  isLocalKubeOnly,
   shouldAutoApprovePermissionState,
   yoloAskPatternsFor,
   yoloAskReason,
@@ -45,6 +46,8 @@ export interface PromptPermissionDetails {
   command?: string;
   target?: string;
   toolInputPreview?: string;
+  /** SHA-256 of the full tool input. Dialogs are shared only for equal digests; absent means never shared. */
+  requestDigest?: string;
   forcePromptInYolo?: boolean;
   /** Override label for the "for this session" dialog option. */
   sessionLabel?: string;
@@ -167,7 +170,38 @@ export interface PermissionPrompterDeps {
 /** Classifier findings that still block in yolo; every other non-allow result is allowed. */
 const YOLO_BLOCKING_REASONS: ReadonlySet<string> = new Set(["threat_not_benign", "injection_detected"]);
 
+/** Prompts with one key ask the same question, so they share one dialog and one answer. */
+/**
+ * Identity of a question: the same full tool input, asked in the same session, UI and agent context.
+ * Undefined without a full-input digest, so such a request always gets its own dialog.
+ */
+function dialogKey(
+  ctx: ExtensionContext,
+  details: PromptPermissionDetails,
+  forcePromptInYolo: boolean,
+): string | undefined {
+  // Without a session id the request cannot be tied to one session's approvals.
+  const sessionId = ctx.sessionManager?.getSessionId?.();
+  if (!details.requestDigest || !sessionId) return undefined;
+  return JSON.stringify([
+    sessionId,
+    ctx.hasUI,
+    ctx.cwd ?? "",
+    details.source,
+    details.agentName ?? "",
+    details.toolName ?? "",
+    details.requestDigest,
+    details.message,
+    details.sessionLabel ?? "",
+    details.allowSession ?? null,
+    details.allowPersist ?? null,
+    forcePromptInYolo,
+  ]);
+}
+
 export class PermissionPrompter implements PermissionPrompterApi {
+  private readonly openDialogs = new Map<string, Promise<PermissionPromptDecision>>();
+
   constructor(private readonly deps: PermissionPrompterDeps) {}
 
   async prompt(
@@ -255,23 +289,26 @@ export class PermissionPrompter implements PermissionPrompterApi {
     );
 
     try {
-      const decision = await confirmPermission(
-        ctx,
-        details.message,
-        this.buildForwardingDeps(),
-        details.allowSession === false
-          ? { allowSession: false, allowWorkspace: false, allowGlobal: false }
-          : {
-              ...(details.sessionLabel ? { sessionLabel: details.sessionLabel } : {}),
-              ...(details.allowPersist === false
-                ? { allowWorkspace: false, allowGlobal: false }
-                : { allowWorkspace: Boolean(ctx.cwd) }),
-            },
-        {
-          toolName: details.toolName,
-          command: details.command,
-          forcePromptInYolo: yoloContext.forcePromptInYolo,
-        },
+      const decision = await this.sharedDialog(
+        dialogKey(ctx, details, yoloContext.forcePromptInYolo),
+        () => confirmPermission(
+          ctx,
+          details.message,
+          this.buildForwardingDeps(),
+          details.allowSession === false
+            ? { allowSession: false, allowWorkspace: false, allowGlobal: false }
+            : {
+                ...(details.sessionLabel ? { sessionLabel: details.sessionLabel } : {}),
+                ...(details.allowPersist === false
+                  ? { allowWorkspace: false, allowGlobal: false }
+                  : { allowWorkspace: Boolean(ctx.cwd) }),
+              },
+          {
+            toolName: details.toolName,
+            command: details.command,
+            forcePromptInYolo: yoloContext.forcePromptInYolo,
+          },
+        ),
       );
 
       // Only a person's explicit dialog answer is a learning label; failures and timeouts are not.
@@ -308,6 +345,22 @@ export class PermissionPrompter implements PermissionPrompterApi {
     } finally {
       this.deps.promptWaitTracker.end(ctx, promptToken);
     }
+  }
+
+  /**
+   * Identical in-flight dialogs are shared. The entry is removed before the answer reaches any caller, so a
+   * later identical prompt asks again. Each caller still records its own evaluation.
+   */
+  private sharedDialog(
+    key: string | undefined,
+    open: () => Promise<PermissionPromptDecision>,
+  ): Promise<PermissionPromptDecision> {
+    if (key === undefined) return open();
+    const existing = this.openDialogs.get(key);
+    if (existing) return existing;
+    const dialog = open().finally(() => this.openDialogs.delete(key));
+    this.openDialogs.set(key, dialog);
+    return dialog;
   }
 
   /**
@@ -360,6 +413,10 @@ export class PermissionPrompter implements PermissionPrompterApi {
     }
     if (!(isExternal && (operation === "write" || operation === "edit" || operation === "exec"))) {
       return allow("permission_request.auto_approved");
+    }
+    // A local-cluster kube line in yolo is the user's own cluster: it skips the classifier. A sensitive-path hit still goes to the model.
+    if (details.autoModeHardRuleHit !== true && typeof details.command === "string" && isLocalKubeOnly(details.command)) {
+      return allow("permission_request.local_kube_yolo");
     }
 
     const decision = await this.evaluateAutoMode(config, details, cwd, true);

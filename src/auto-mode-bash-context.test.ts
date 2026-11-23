@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { buildAutoModeBashContext } from "./auto-mode-bash-context.js";
@@ -11,6 +12,14 @@ describe("buildAutoModeBashContext", () => {
       expect(buildAutoModeBashContext(command, [], workspace).workspaceLocal, command).toBe(false);
     }
     expect(buildAutoModeBashContext("cd src && ls", [], workspace).workspaceLocal).toBe(true);
+  });
+
+  it("resolves a home-relative cd against the workspace", () => {
+    const home = `~/${relative(homedir(), workspace)}`;
+    expect(buildAutoModeBashContext(`cd ${home}/src && ls`, [`${home}/src`], workspace).workspaceLocal).toBe(true);
+    expect(buildAutoModeBashContext(`cd ${home} && ls`, [home], workspace).workspaceLocal).toBe(true);
+    expect(buildAutoModeBashContext("cd ~/elsewhere && ls", ["~/elsewhere"], workspace).workspaceLocal).toBe(false);
+    expect(buildAutoModeBashContext("cd ~otheruser && ls", [], workspace).workspaceLocal).toBe(false);
   });
 
   it("finds an escaping cd inside loops, groups, wrappers and after redirections", () => {
@@ -224,6 +233,14 @@ describe("bash context hardening", () => {
     const context = buildAutoModeBashContext(command, [workspace, "notes.ts"], workspace);
 
     expect(context.workspaceLocal).toBe(false);
+    expect(context.targetsWorkspace).toBe(true);
+  });
+
+  it("ignores path tokens that only appear in a quoted cat heredoc body after a cd", () => {
+    const body = "import { x } from \"../shared.js\";\nconst s = `tpl ${x}`;";
+    const command = `cd ${workspace} && cat > src/x.ts <<'EOF'\n${body}\nEOF`;
+    const context = buildAutoModeBashContext(command, [workspace, "src/x.ts", ".."], workspace);
+
     expect(context.targetsWorkspace).toBe(true);
   });
 

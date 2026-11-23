@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { bashInnerCommands, bashLiteralWords, bashWordsWithoutRedirections, splitBashSegments } from "../bash-segments.js";
+import { isTiltReadQuery, kubeCommandTarget, kubeconfigPaths } from "../kube-target.js";
+import { isKubeWriteWords } from "../yolo-mode.js";
 import { isDockerDaemonCommand } from "./bypass-command.js";
 
 export type MaskedAuthKind =
@@ -137,12 +139,34 @@ function detectDockerAuth(command: string): AuthAccessEvidence | null {
     : null;
 }
 
-function detectKubeAuth(command: string): AuthAccessEvidence | null {
-  if (!/^(?:kubectl|helm|argo|k9s|kustomize|stern|kubectx|kubens|flux)\b/.test(command.trim())) return null;
-  const candidatePaths = existingPaths([resolve(homedir(), ".kube", "config")]);
-  return candidatePaths.length > 0
-    ? { kind: "kube-auth", candidatePaths, needsSocketFallback: false, autoApprove: true }
-    : null;
+const KUBE_TOOLS = /^(?:kubectl|helm|argo|k9s|kustomize|stern|kubectx|kubens|flux)\b/;
+const DEV_WRAPPERS = new Set(["tilt", "dev-env"]);
+/* dev-env pins its cluster to rancher-desktop by default (its env file sets `context`, which this does not read). */
+const DEV_ENV_TARGET = ["kubectl", "--context", "rancher-desktop"];
+
+/**
+ * Yolo: a local target, or a remote kubectl/helm/argo read, auto-approves. Remote writes and tools that can write
+ * (k9s, tilt, dev-env) ask. Remote gcloud credentials are unmasked with the kubeconfig, never auto-approved for a write.
+ */
+function detectKubeAuth(command: string, yolo: boolean, commandText: string): AuthAccessEvidence | null {
+  const trimmed = command.trim();
+  const words = trimmed.split(" ");
+  const name = (words[0] ?? "").slice((words[0] ?? "").lastIndexOf("/") + 1);
+  if (isTiltReadQuery(words)) return null;
+  if (!KUBE_TOOLS.test(trimmed) && !(yolo && DEV_WRAPPERS.has(name))) return null;
+  const candidatePaths = existingPaths(yolo ? kubeconfigPaths(process.env) : [resolve(homedir(), ".kube", "config")]);
+  if (candidatePaths.length === 0) return null;
+  if (!yolo) return { kind: "kube-auth", candidatePaths, needsSocketFallback: false, autoApprove: true };
+
+  const target = kubeCommandTarget(name === "dev-env" ? DEV_ENV_TARGET : words, commandText);
+  const remoteRead = ["kubectl", "helm", "argo"].includes(name) && !isKubeWriteWords(words);
+  const gcloudPaths = target.usesGcloudAuth && !target.local ? existingPaths([resolve(homedir(), ".config", "gcloud")]) : [];
+  return {
+    kind: "kube-auth",
+    candidatePaths: [...candidatePaths, ...gcloudPaths],
+    needsSocketFallback: false,
+    autoApprove: target.local || remoteRead,
+  };
 }
 
 function detectGhAuth(command: string): AuthAccessEvidence | null {
@@ -171,7 +195,13 @@ function detectAwsAuth(command: string, opaque: boolean): AuthAccessEvidence | n
     : null;
 }
 
-function detectAuthEvidence(command: string, repoRoot: string | null, opaque: boolean): AuthAccessEvidence[] {
+function detectAuthEvidence(
+  command: string,
+  repoRoot: string | null,
+  opaque: boolean,
+  yolo: boolean,
+  commandText: string,
+): AuthAccessEvidence[] {
   const ssh = detectSshAuth(command, repoRoot, opaque);
   if (ssh) return [ssh];
 
@@ -179,7 +209,7 @@ function detectAuthEvidence(command: string, repoRoot: string | null, opaque: bo
     detectDockerAuth(command),
     detectGpgAuth(command, repoRoot, opaque),
     detectAwsAuth(command, opaque),
-    detectKubeAuth(command),
+    detectKubeAuth(command, yolo, commandText),
     detectGhAuth(command),
   ].filter((evidence): evidence is AuthAccessEvidence => evidence !== null);
 }
@@ -213,6 +243,7 @@ function mergeAuthEvidence(
 export async function detectImplicitAuthAccess(
   command: string,
   repoRoot: string | null,
+  options: { yolo?: boolean } = {},
 ): Promise<AuthSensitiveAccessInfo | null> {
   const parsedCommands = bashInnerCommands(command);
   const simpleCommands = parsedCommands?.commands ?? [command.trim()].filter(Boolean);
@@ -227,7 +258,7 @@ export async function detectImplicitAuthAccess(
       : bashLiteralWords(segment)?.join(" ")
         ?? bashWordsWithoutRedirections(segment)?.join(" ")
         ?? segment.trim();
-    for (const evidence of detectAuthEvidence(trimmed, repoRoot, opaque)) {
+    for (const evidence of detectAuthEvidence(trimmed, repoRoot, opaque, options.yolo === true, command)) {
       detected = mergeAuthEvidence(detected, evidence, trimmed);
     }
   }

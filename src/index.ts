@@ -457,6 +457,8 @@ interface MaskedAuthReadOptions {
   dockerRequiresSrt?: boolean;
   /** Read-only protected credential paths approved without a prompt; the caller redacts all output. */
   autoApprovedReadPaths?: readonly string[];
+  /** Yolo mode: kube and dev-wrapper config access follows the local/remote rule. */
+  yolo?: boolean;
 }
 
 /** Masked paths unmasked without a prompt: workspace dotenv reads and protected credential reads. */
@@ -496,7 +498,7 @@ async function resolveMaskedAuthAccess(
   redactOutput?: boolean;
 }> {
   const explicitMasked = detectMaskedFileAccess(command, profile, cwd, { includeMissing: true });
-  const implicitAuth = await detectImplicitAuthAccess(command, repoRoot);
+  const implicitAuth = await detectImplicitAuthAccess(command, repoRoot, { yolo: readOptions.yolo });
 
   let canonicalizationFailed = false;
   const pinPath = (path: string): string | null => {
@@ -667,7 +669,7 @@ async function resolveMaskedAuthAccess(
 
   if (promptResult.action === "deny") {
     return {
-      blockReason: `Sandbox: ${formatMaskedAccessSuggestion(command, pendingPaths, kind)} User denied access.`,
+      blockReason: `Sandbox: ${formatMaskedAccessSuggestion(command, pendingPaths, kind)} ${promptResult.reason ?? "User denied access."}`,
       unmaskedPaths: [],
       bypass: false,
       authDecision,
@@ -702,6 +704,7 @@ async function resolveBashSandboxAccess(
   repoRoot: string,
   config: SandboxConfig,
   bypassed: boolean,
+  yolo: boolean,
 ): Promise<{
   protectedReadPaths: string[];
   sandboxed: boolean;
@@ -711,7 +714,7 @@ async function resolveBashSandboxAccess(
 }> {
   const protectedReadPaths = await protectedBashReadPaths(command, cwd);
   const hasProtectedRead = protectedReadPaths.length > 0;
-  const implicitAuth = await detectImplicitAuthAccess(command, repoRoot);
+  const implicitAuth = await detectImplicitAuthAccess(command, repoRoot, { yolo });
   const dockerRequiresSrt = config.enabled && isDockerDaemonCommand(command);
   const fileAuthRequiresSrt = config.enabled
     && (implicitAuth?.candidatePaths.length ?? 0) > 0
@@ -1809,6 +1812,7 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
           resolveRepoRoot(ctx.cwd),
           sc,
           bypassesSandbox(bashCommand, ctx.cwd),
+          runtime.config.mode === "yolo",
         );
         const srtRetry = failedSrtCommands.delete(JSON.stringify([ctx.cwd, bashCommand]));
         hostRunBlock = access.blockReason
@@ -1988,6 +1992,7 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
             activeGrantPaths,
             {
               autoAllowWorkspaceDotenvRead: true,
+              yolo: runtime.config.mode === "yolo",
               autoApprovedReadPaths: protectedReadPaths,
               dockerRequiresSrt: dockerRequiresSrtForInvocation,
             },
@@ -2304,6 +2309,7 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
         resolveRepoRoot(event.cwd),
         sc,
         shouldBypassSandboxCommand(event.command, sc.bypassCommands),
+        runtime.config.mode === "yolo",
       );
       if (sandboxAccess.blockReason) return blockedUserBash(sandboxAccess.blockReason);
       protectedReadPaths = sandboxAccess.protectedReadPaths;
@@ -2504,6 +2510,7 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
         activeGrantPaths,
         {
           autoAllowWorkspaceDotenvRead: true,
+          yolo: runtime.config.mode === "yolo",
           dockerRequiresSrt: dockerRequiresSrtForInvocation,
         },
       );

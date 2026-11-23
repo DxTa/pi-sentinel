@@ -178,6 +178,30 @@ describe("describeToolGate auto eligibility", () => {
     expect(bash("cat $(echo x)")).toMatchObject({ autoModeEligible: false });
   });
 
+  it("derives the dialog identity from the full tool input", () => {
+    const workspace = process.cwd();
+    const bashDetails = (command: string) => describeToolGate(
+      { ...context("bash", { command }), cwd: workspace, sandboxed: false, autoModeWorkspaceLocal: true, autoModeCommand: command, autoModeHardRuleHit: false },
+      check("bash"),
+    ).promptDetails;
+
+    const safe = bashDetails("echo safe");
+    expect(bashDetails("echo safe").requestDigest).toBe(safe.requestDigest);
+    expect(bashDetails("echo evil").requestDigest).not.toBe(safe.requestDigest);
+  });
+
+  it("keeps workspace-local host Bash with plain variables or a quoted heredoc eligible, backticks not", () => {
+    const workspace = process.cwd();
+    const bash = (command: string) => describeToolGate(
+      { ...context("bash", { command }), cwd: workspace, sandboxed: false, autoModeWorkspaceLocal: true, autoModeCommand: command, autoModeHardRuleHit: false },
+      check("bash"),
+    ).promptDetails;
+
+    expect(bash("W=src; cd $W && grep -n a index.ts")).toMatchObject({ autoModeEligible: true });
+    expect(bash("cat > notes.txt <<'EOF'\nhello\nEOF")).toMatchObject({ autoModeEligible: true });
+    expect(bash("echo `id`")).toMatchObject({ autoModeEligible: false });
+  });
+
   it("passes the redacted inner commands to the evaluator", () => {
     const details = describeToolGate(
       { ...context("bash", { command: "cd src && rm x" }), cwd: process.cwd(), sandboxed: false, autoModeWorkspaceLocal: true,
