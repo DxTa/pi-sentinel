@@ -3,7 +3,7 @@ import { relative } from "node:path";
 
 import { join, resolve } from "node:path";
 
-import { bashInnerCommands, splitBashSegments } from "./bash-segments.js";
+import { bashInnerCommands, bashLiteralWords, splitBashSegments } from "./bash-segments.js";
 import { extractAllNetworkTargets } from "./network/domain-extractor.js";
 import { isPathWithinCanonicalWorkingDirectory, normalizePathForComparison } from "./path-utils.js";
 import { isProtectedWriteTarget, isSensitivePath } from "./auto-mode-sensitive-paths.js";
@@ -78,6 +78,16 @@ function expandHome(target: string): string {
   return target === "~" || target.startsWith("~/") ? join(homedir(), target.slice(1)) : target;
 }
 
+/**
+ * The directory a cd part names: the literal word after an optional `--`, so quotes and spaces count as one word.
+ * Falls back to the raw word when the part has no literal form, which keeps `$VAR` and similar unresolvable.
+ */
+function cdTarget(part: string, fallback: string | undefined): string | undefined {
+  const words = bashLiteralWords(part);
+  if (!words) return fallback;
+  return words[1] === "--" ? words[2] : words[1];
+}
+
 /** `cd` with no slash (`cd ..`, bare `cd`, `cd -`) escapes path extraction; check it directly. */
 function cdLeavesWorkspace(command: string, cwd: string | undefined, literalCdAllowed = false): boolean {
   if (!cwd) return true;
@@ -96,7 +106,8 @@ function cdLeavesWorkspace(command: string, cwd: string | undefined, literalCdAl
   for (const part of inner.commands) {
     const cd = part.match(CD_COMMAND);
     if (!cd) continue;
-    const target = cd[1] && expandHome(cd[1]);
+    const named = cdTarget(part, cd[1]);
+    const target = named && expandHome(named);
     if (!target || UNRESOLVABLE_CD.test(target)) return true;
     dir = resolve(dir, target);
     if (!isPathWithinCanonicalWorkingDirectory(dir, cwd)) return true;

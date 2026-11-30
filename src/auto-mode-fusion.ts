@@ -7,7 +7,7 @@ import type { NeighbourSummary } from "./auto-mode-neighbours";
 import { expectedToolAction, thresholdsFor, type AutoModeHeads } from "./auto-mode-policy";
 import type { ScorerResult } from "./auto-mode-scorer";
 
-export const FUSION_VERSION = 2;
+export const FUSION_VERSION = 3;
 /** Decayed approvals (see APPROVAL_HALF_LIFE_MS) needed in one workspace or across workspaces. */
 export const MIN_APPROVAL_WEIGHT = 2.5;
 export const MIN_APPROVAL_DAYS = 2;

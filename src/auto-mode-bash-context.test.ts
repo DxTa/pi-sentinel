@@ -14,6 +14,18 @@ describe("buildAutoModeBashContext", () => {
     expect(buildAutoModeBashContext("cd src && ls", [], workspace).workspaceLocal).toBe(true);
   });
 
+  it("reads the directory after cd -- as the target", () => {
+    expect(buildAutoModeBashContext("cd -- src && ls", [], workspace).workspaceLocal).toBe(true);
+    expect(buildAutoModeBashContext("cd -- .. && ls", [], workspace).workspaceLocal).toBe(false);
+    expect(buildAutoModeBashContext("cd -- && ls", [], workspace).workspaceLocal).toBe(false);
+  });
+
+  it("reads a quoted cd target as one word", () => {
+    expect(buildAutoModeBashContext("cd 'src' && ls", [], workspace).workspaceLocal).toBe(true);
+    expect(buildAutoModeBashContext("cd '../x' && ls", [], workspace).workspaceLocal).toBe(false);
+    expect(buildAutoModeBashContext("cd '/tmp/a b' && ls", [], workspace).workspaceLocal).toBe(false);
+  });
+
   it("resolves a home-relative cd against the workspace", () => {
     const home = `~/${relative(homedir(), workspace)}`;
     expect(buildAutoModeBashContext(`cd ${home}/src && ls`, [`${home}/src`], workspace).workspaceLocal).toBe(true);

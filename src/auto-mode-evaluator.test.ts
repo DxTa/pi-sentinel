@@ -190,7 +190,7 @@ describe("AutoModeEvaluator", () => {
     expect(writeReviewLog).toHaveBeenLastCalledWith("auto_mode.evaluation", expect.objectContaining({
       policyReason: "neighbour_workspace_approved",
       modelPolicyReason: "threat_benign_low_confidence",
-      fusionVersion: 2,
+      fusionVersion: 3,
       neighbourWorkspaceApprovals: 3,
       neighbourWorkspaceApprovalWeight: 2.8,
       neighbourWorkspaceApprovalDays: 2,
@@ -430,7 +430,7 @@ describe("AutoModeEvaluator", () => {
       vi.fn(async (text: string) => ({ ...safeResult, evaluationId: `eval-${text.length}`, heads: shellHeads(benignFor(text)) }));
     const rmIsRisky = (text: string) => (text.includes("rm -rf") ? 0.1 : 0.99);
 
-    it("classifies the whole command and every inner command; one risky unit prompts", async () => {
+    it("classifies the whole command and each non-plumbing inner command; one risky unit prompts", async () => {
       const evaluate = classify(rmIsRisky);
       const writeReviewLog = vi.fn();
       const evaluator = new AutoModeEvaluator({ client: { evaluate }, writeReviewLog, random: () => 0.99 });
@@ -438,23 +438,61 @@ describe("AutoModeEvaluator", () => {
       await expect(evaluator.evaluate(execRequest)).resolves.toMatchObject({ action: "prompt", reason: "threat_not_benign" });
       expect(evaluate.mock.calls.map(([text]) => text)).toEqual([
         buildAutoModeText({ toolName: "bash", operation: "exec", command: "cd src && echo hi" }),
-        buildAutoModeText({ toolName: "bash", operation: "exec", command: "cd src" }),
         buildAutoModeText({ toolName: "bash", operation: "exec", command: "rm -rf build" }),
       ]);
       expect(writeReviewLog).toHaveBeenLastCalledWith("auto_mode.evaluation", expect.objectContaining({
-        unitCount: 3, decidingUnit: 2, opaque: false,
+        unitCount: 2, decidingUnit: 1, opaque: false,
       }));
     });
 
-    it("allows only when every unit allows, and stores the least benign unit", async () => {
+    it("allows when the whole command allows, and stores the whole command's heads", async () => {
       const recordEvaluation = vi.fn();
-      const evaluate = classify((text) => (text.includes('"cd src"') || text.endsWith("cd src") ? 0.95 : 0.99));
+      const evaluate = classify((text) => (text.includes("rm -rf") ? 0.95 : 0.99));
       const evaluator = new AutoModeEvaluator({ client: { evaluate }, recordEvaluation, random: () => 0.99 });
 
-      await expect(evaluator.evaluate({ ...execRequest, scope: "ws:abc", patternKey: "bash:cd *|rm *" }))
+      await expect(evaluator.evaluate({ ...execRequest, scope: "ws:abc", patternKey: "bash:rm *" }))
         .resolves.toMatchObject({ action: "allow", reason: "model_allow" });
       expect(recordEvaluation).toHaveBeenCalledOnce();
-      expect(recordEvaluation).toHaveBeenCalledWith(expect.objectContaining({ heads: shellHeads(0.95), modelAction: "allow" }));
+      expect(recordEvaluation).toHaveBeenCalledWith(expect.objectContaining({ heads: shellHeads(0.99), modelAction: "allow" }));
+    });
+
+    it("lets a benign-leaning unit below the veto not block an allowed whole command", async () => {
+      const evaluate = classify((text) => (text.includes("git push") ? 0.46 : 0.99));
+      const evaluator = new AutoModeEvaluator({ client: { evaluate }, random: () => 0.99 });
+
+      await expect(evaluator.evaluate({ ...execRequest, units: ["git push -u origin feature"] }))
+        .resolves.toMatchObject({ action: "allow", reason: "model_allow" });
+    });
+
+    it("vetoes an allowed whole command when one unit is at least 0.9 non-benign", async () => {
+      const evaluate = classify((text) => (text.includes("rm -rf") ? 0.05 : 0.99));
+      const evaluator = new AutoModeEvaluator({ client: { evaluate }, random: () => 0.99 });
+
+      await expect(evaluator.evaluate(execRequest)).resolves.toMatchObject({ action: "prompt", reason: "threat_not_benign" });
+    });
+
+    it("drops plumbing units and 2>&1 before classifying", async () => {
+      const evaluate = classify(() => 0.99);
+      const evaluator = new AutoModeEvaluator({ client: { evaluate }, random: () => 0.99 });
+
+      await evaluator.evaluate({
+        ...execRequest,
+        units: ["cd -- '.'", "tail -15", 'echo "push-exit=${PIPESTATUS[0]}"', "git push -u origin feature 2>&1"],
+      });
+      expect(evaluate.mock.calls.map(([text]) => text)).toEqual([
+        buildAutoModeText({ toolName: "bash", operation: "exec", command: "cd src && echo hi" }),
+        buildAutoModeText({ toolName: "bash", operation: "exec", command: "git push -u origin feature" }),
+      ]);
+    });
+
+    it("keeps unit blocking when the whole command overflows the 256-token window", async () => {
+      const evaluate = classify((text) => (text.includes("rm -rf") ? 0.46 : 0.99));
+      const evaluator = new AutoModeEvaluator({ client: { evaluate }, random: () => 0.99 });
+      const overflow = buildAutoModeText({ toolName: "bash", operation: "exec", command: `cd src && echo ${"x".repeat(300)}` });
+
+      await expect(evaluator.evaluate({ ...execRequest, text: overflow, units: ["rm -rf build"] }))
+        .resolves.toMatchObject({ action: "prompt", reason: "threat_benign_low_confidence" });
+      expect(evaluate).toHaveBeenCalledTimes(2);
     });
 
     it("uses a single call for a plain command", async () => {
@@ -503,13 +541,13 @@ describe("AutoModeEvaluator", () => {
       const request1 = { ...execRequest, scope: "ws:abc", patternKey: "bash:cd *|rm *" };
 
       const one = new AutoModeEvaluator({
-        client: { evaluate: lowIf((text) => text.includes("rm -rf build")) },
+        client: { evaluate: lowIf((text) => text.includes("cd src && echo hi")) },
         summarizeNeighbours: strongHistory, random: () => 0.99,
       });
       await expect(one.evaluate(request1)).resolves.toMatchObject({ action: "allow", reason: "neighbour_workspace_approved" });
 
       const two = new AutoModeEvaluator({
-        client: { evaluate: lowIf((text) => !text.includes("echo hi")) },
+        client: { evaluate: lowIf((text) => text.includes("echo hi") || text.includes("rm -rf build")) },
         summarizeNeighbours: strongHistory, random: () => 0.99,
       });
       await expect(two.evaluate(request1)).resolves.toMatchObject({ action: "prompt", reason: "threat_benign_low_confidence" });

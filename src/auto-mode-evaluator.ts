@@ -107,6 +107,13 @@ const HISTORY_AUDIT_RATE = 0.2;
 const MAX_UNITS = 8;
 /* A token covers at least one UTF-8 byte, so this keeps a unit and its prefix inside the 256-token window. */
 const MAX_UNIT_BYTES = 200;
+/* A token covers at least one UTF-8 byte, so a text this short fits the 256-token window whole. */
+const MODEL_WINDOW_BYTES = 256;
+/* An allowed whole command is blocked only by a unit this confident it is not benign. */
+const UNIT_VETO_MIN_NON_BENIGN = 0.9;
+/* Inner commands that run nothing on their own; classifying them only adds low-confidence noise. */
+const PLUMBING_UNIT = /^(?:cd(?:\s|$)|(?:tail|head)\s+-n?\s*\d+$|echo\s)/;
+const UNSAFE_SUBSTITUTION = /\$\(|`|[<>]/;
 
 interface UnitOutcome {
   result: Extract<AutoModeClientResult, { status: "complete" }>;
@@ -117,12 +124,29 @@ interface UnitOutcome {
 const benignOf = (outcome: UnitOutcome): number =>
   (outcome.result.heads as Partial<AutoModeHeads>).threat?.benign ?? -1;
 
-/** Allow only when every input allows; the least benign blocking input decides. */
-function decidingOutcome(outcomes: UnitOutcome[]): { deciding: UnitOutcome; blockingCount: number } {
+function leastBenign(outcomes: UnitOutcome[]): UnitOutcome {
+  return outcomes.reduce((worst, next) => (benignOf(next) < benignOf(worst) ? next : worst));
+}
+
+/**
+ * An untruncated allowed whole command decides; only a unit at UNIT_VETO_MIN_NON_BENIGN can block it.
+ * Otherwise every input must allow, and the least benign blocking input decides.
+ */
+function decidingOutcome(outcomes: UnitOutcome[], truncated: boolean): { deciding: UnitOutcome; blockingCount: number } {
+  const [whole] = outcomes;
+  if (!truncated && whole!.policy.action === "allow") {
+    const vetoes = outcomes.slice(1).filter((outcome) =>
+      outcome.policy.action !== "allow" && 1 - benignOf(outcome) >= UNIT_VETO_MIN_NON_BENIGN);
+    return vetoes.length
+      ? { deciding: leastBenign(vetoes), blockingCount: vetoes.length }
+      : { deciding: whole!, blockingCount: 0 };
+  }
   const blocking = outcomes.filter((outcome) => outcome.policy.action !== "allow");
-  const deciding = (blocking.length ? blocking : outcomes).reduce((worst, next) =>
-    benignOf(next) < benignOf(worst) ? next : worst);
-  return { deciding, blockingCount: blocking.length };
+  return { deciding: leastBenign(blocking.length ? blocking : outcomes), blockingCount: blocking.length };
+}
+
+function isPlumbingUnit(command: string): boolean {
+  return PLUMBING_UNIT.test(command) && !UNSAFE_SUBSTITUTION.test(command);
 }
 
 function unitCapReason(units: string[] | undefined): "too_many_units" | "unit_too_long" | undefined {
@@ -238,7 +262,8 @@ export class AutoModeEvaluator {
     }
     const { outcomes, latencyMs: classificationLatencyMs } = classified;
 
-    const { deciding, blockingCount } = decidingOutcome(outcomes);
+    const truncated = request.truncated === true || Buffer.byteLength(inputText) > MODEL_WINDOW_BYTES;
+    const { deciding, blockingCount } = decidingOutcome(outcomes, truncated);
     const { result, policy: policyDecision } = deciding;
     const resultEvaluationId = result.evaluationId;
     // History may convert one low-confidence input, never a request with several blocking ones.
@@ -311,14 +336,20 @@ export class AutoModeEvaluator {
   }
 
   /**
-   * The model inputs for one request. Compound Bash commands add every inner command
-   * to the whole command: the whole keeps loop and group context, while the parts
-   * cover what the 256-token window cuts off.
+   * The model inputs for one request. Compound Bash commands add their non-plumbing inner
+   * commands, without the `2>&1` redirect, to the whole command: the whole keeps loop and
+   * group context, and the parts cover what the 256-token window cuts off.
    */
   private classificationTexts(request: AutoModeEvaluationRequest, inputText: string): string[] {
     if (!request.units?.length) return [inputText];
-    const units = request.units.map((command) =>
-      buildAutoModeText({ toolName: request.toolName, operation: request.operation, command }));
+    const units = request.units
+      .filter((command) => !isPlumbingUnit(command))
+      .map((command) => buildAutoModeText({
+        toolName: request.toolName,
+        operation: request.operation,
+        command: command.replace(/\s2>&1(?=\s|$)/g, ""),
+      }));
+    if (!units.length) return [inputText];
     return units.length === 1 && units[0] === inputText ? units : [inputText, ...units];
   }
 
