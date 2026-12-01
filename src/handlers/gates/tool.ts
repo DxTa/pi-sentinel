@@ -6,6 +6,7 @@ import { relative, resolve } from "node:path";
 
 import {
   getPathBearingToolPath,
+  isPathOutsideWorkingDirectory,
   getPathPolicyCandidates,
   hasProtectedEnvSelector,
   isWorkspaceLocalFileOperation,
@@ -68,6 +69,27 @@ function sessionApprovalFor(
 }
 
 /**
+ * Any-argument rule for the second dialog step: every call of one tool, MCP: its exact server:tool.
+ * Bash never widens; a surface already stored as `*` has nothing to widen.
+ */
+function toolWideApprovalFor(
+  tcc: ToolCallContext,
+  check: PermissionCheckResult,
+  suggestion: { surface: string; pattern: string },
+): { surface: string; pattern: string } | undefined {
+  if (tcc.toolName === "bash") return undefined;
+  // Outside paths stay per directory: the external-directory gate has no tool-wide option.
+  const toolPath = getPathBearingToolPath(tcc.toolName, tcc.input);
+  if (toolPath && tcc.cwd && isPathOutsideWorkingDirectory(toolPath, tcc.cwd)) return undefined;
+  if (tcc.toolName === "mcp") {
+    return check.target && check.target !== suggestion.pattern
+      ? { surface: suggestion.surface, pattern: check.target }
+      : undefined;
+  }
+  return suggestion.pattern === "*" ? undefined : { surface: suggestion.surface, pattern: "*" };
+}
+
+/**
  * Build a pure descriptor for the normal tool permission gate.
  *
  * Takes a pre-computed PermissionCheckResult (from checkPermission) and
@@ -101,6 +123,11 @@ export function describeToolGate(
         ? "Yes, allow this once (code that cannot be matched is not remembered)"
         : 'Yes, allow bash ' + sessionApproval.patterns.map((p) => JSON.stringify(p)).join(', ') + ' for this session'
       : suggestion.label;
+  const storedPattern = sessionApproval && "pattern" in sessionApproval ? sessionApproval : undefined;
+  const toolWideApproval = storedPattern ? toolWideApprovalFor(tcc, check, suggestion) : undefined;
+  const toolWideName = tcc.toolName === "mcp" ? toolWideApproval?.pattern : toolWideApproval?.surface;
+  const scopeLabel = (scope: string) =>
+    `Yes, for this ${scope}: ${storedPattern?.surface} "${storedPattern?.pattern}"`;
 
   const askMessage = formatAskPrompt(
     check,
@@ -196,6 +223,7 @@ export function describeToolGate(
       input: tcc.input,
     },
     ...(sessionApproval ? { sessionApproval } : {}),
+    ...(toolWideApproval ? { toolWideApproval } : {}),
     ...(freshApproval ? { freshApproval: true } : {}),
     promptDetails: {
       source: "tool_call",
@@ -205,6 +233,13 @@ export function describeToolGate(
       toolName: tcc.toolName,
       requestDigest: createHash("sha256").update(JSON.stringify(tcc.input ?? null)).digest("hex"),
       ...(sessionLabel ? { sessionLabel } : {}),
+      ...(storedPattern
+        ? {
+            workspaceLabel: scopeLabel("workspace"),
+            globalLabel: `Yes, globally: ${storedPattern.surface} "${storedPattern.pattern}"`,
+          }
+        : {}),
+      ...(toolWideName ? { anyArgsLabel: `Any ${toolWideName} call` } : {}),
       ...(freshApproval ? { allowSession: false } : {}),
       ...permissionLogContext,
       ...(autoModeOperation

@@ -11,6 +11,7 @@
  * reference — this ensures resilience across `/reload` and load-order edge cases.
  */
 
+import type { PermissionMode } from "./extension-config";
 import type { PermissionCheckResult, PermissionState } from "./types";
 
 export type { PermissionCheckResult, PermissionState };
@@ -42,6 +43,12 @@ export interface PermissionsService {
     value?: string,
     agentName?: string,
   ): PermissionCheckResult;
+
+  /**
+   * Effective permission mode in force now, including session-scope changes
+   * made via `pi-sentinel:set-session-mode`.
+   */
+  getMode(): PermissionMode;
 }
 
 /**

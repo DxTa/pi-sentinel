@@ -445,6 +445,7 @@ export async function processForwardedPermissionRequests(
         state: decision.state,
         denialReason: decision.denialReason,
         ...(decision.humanDecided ? { humanDecided: true as const } : {}),
+        ...(decision.anyArgs ? { anyArgs: true as const } : {}),
         responderSessionId: currentSessionId,
         respondedAt: Date.now(),
       } satisfies ForwardedPermissionResponse);

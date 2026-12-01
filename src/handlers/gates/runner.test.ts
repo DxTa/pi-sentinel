@@ -273,3 +273,62 @@ describe("runGateCheck", () => {
     });
   });
 });
+
+describe("runGateCheck tool-wide approval", () => {
+  function runRead(decision: { approved: true; state: "approved_for_workspace"; anyArgs?: true }) {
+    const approveSessionRule = vi.fn();
+    const persistPermissionRule = vi.fn();
+    const readCheck = {
+      toolName: "read",
+      state: "ask" as const,
+      source: "tool" as const,
+      origin: "builtin" as const,
+    };
+    return runGateCheck(
+      {
+        surface: "read",
+        input: { path: "src/a.ts" },
+        denialContext: { kind: "tool", check: readCheck, input: { path: "src/a.ts" } },
+        sessionApproval: { surface: "read", pattern: "src/*" },
+        toolWideApproval: { surface: "read", pattern: "*" },
+        promptDetails: { source: "tool_call", agentName: null, message: "Need permission", toolName: "read" },
+        logContext: {},
+        decision: { surface: "read", value: "src/a.ts" },
+      },
+      null,
+      "tool-call-2",
+      {
+        checkPermission: () => readCheck,
+        getSessionRuleset: () => [],
+        approveSessionRule,
+        persistPermissionRule,
+        writeReviewLog: vi.fn(),
+        emitDecision: vi.fn(),
+        canConfirm: () => true,
+        promptPermission: async () => decision,
+      },
+    ).then((result) => ({ result, approveSessionRule, persistPermissionRule }));
+  }
+
+  it("stores the tool-wide rule when the user chose any-argument approval", async () => {
+    const { result, approveSessionRule, persistPermissionRule } = await runRead({
+      approved: true,
+      state: "approved_for_workspace",
+      anyArgs: true,
+    });
+
+    expect(result).toEqual({ action: "allow" });
+    expect(approveSessionRule).toHaveBeenCalledWith("read", "*");
+    expect(persistPermissionRule).toHaveBeenCalledWith("workspace", "read", "*");
+  });
+
+  it("keeps the argument pattern when the user chose pattern-only approval", async () => {
+    const { approveSessionRule, persistPermissionRule } = await runRead({
+      approved: true,
+      state: "approved_for_workspace",
+    });
+
+    expect(approveSessionRule).toHaveBeenCalledWith("read", "src/*");
+    expect(persistPermissionRule).toHaveBeenCalledWith("workspace", "read", "src/*");
+  });
+});

@@ -29,6 +29,8 @@ export interface GateDescriptor {
   sessionApproval?:
     | { surface: string; pattern: string }
     | { surface: string; patterns: string[] };
+  /** Second-step widening: the same surface with every argument (`*`, or an exact MCP target). */
+  toolWideApproval?: { surface: string; pattern: string };
   /** Require interactive one-time approval even when policy or session rules allow. */
   freshApproval?: boolean;
   /** Details passed to the interactive permission prompt (requestId is added by the runner). */

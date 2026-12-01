@@ -56,6 +56,8 @@ export type ForwardedPermissionResponse = {
   denialReason?: string;
   /** Set only when a person answered the responder's dialog. */
   humanDecided?: true;
+  /** Set only when a person chose tool-wide approval in the responder's dialog. */
+  anyArgs?: true;
   responderSessionId: string;
   respondedAt: number;
 };

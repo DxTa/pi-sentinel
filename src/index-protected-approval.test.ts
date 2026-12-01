@@ -21,7 +21,7 @@ afterEach(async () => {
   delete process.env.PI_CODING_AGENT_DIR;
   if (ORIGINAL_HOME === undefined) delete process.env.HOME;
   else process.env.HOME = ORIGINAL_HOME;
-  await Promise.all(tempPaths.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  await Promise.all(tempPaths.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 5 })));
 });
 
 function createFakePi() {
@@ -53,7 +53,12 @@ function createContext(cwd: string, options: { hasUI: boolean; choices: string[]
 }
 
 /** Hermetic HOME with a real ~/.config, so protected-path detection never depends on the machine. */
-async function setup(mode: "manual" | "yolo" | "auto", hasUI: boolean, choices: string[]) {
+async function setup(
+  mode: "manual" | "yolo" | "auto",
+  hasUI: boolean,
+  choices: string[],
+  permission: Record<string, unknown> = { "*": "allow", bash: { "*": "allow" } },
+) {
   const home = await makeTempDir("pi-protected-home-");
   await mkdir(path.join(home, ".config"));
   process.env.HOME = home;
@@ -65,7 +70,7 @@ async function setup(mode: "manual" | "yolo" | "auto", hasUI: boolean, choices: 
     JSON.stringify({
       mode,
       yoloAskBashPatterns: [],
-      permission: { "*": "allow", bash: { "*": "allow" } },
+      permission,
       network: { enabled: false, unknownDomains: "allow", allowedDomains: [], deniedDomains: [] },
       sandbox: {
         enabled: true,
@@ -81,13 +86,14 @@ async function setup(mode: "manual" | "yolo" | "auto", hasUI: boolean, choices: 
   piPermissionSystemExtension(pi as never);
   const context = createContext(projectDir, { hasUI, choices });
   // The sandbox wrapper rewrites input.command in place, so the caller keeps the input object.
-  const run = (input: { command: string }) =>
+  const runTool = (toolName: string, input: unknown) =>
     pi.handlers.get("tool_call")?.(
-      { toolName: "bash", toolCallId: `t-${Math.random()}`, input },
+      { toolName, toolCallId: `t-${Math.random()}`, input },
       context as never,
     ) as Promise<{ block?: true; reason?: string } | undefined>;
+  const run = (input: { command: string }) => runTool("bash", input);
   const configTarget = path.join(await realpath(path.join(home, ".config")), "pi-sentinel-approval-test");
-  return { run, context, projectDir, home, configTarget };
+  return { run, runTool, context, projectDir, home, configTarget };
 }
 
 /** Filesystem rules of the SRT helper that wraps an approved command. */
@@ -191,5 +197,43 @@ describe("protected write approval", () => {
     expect(await run(input)).toBeUndefined();
     expect(context.ui.select).not.toHaveBeenCalled();
     expect(() => srtFilesystem(input.command)).not.toThrow();
+  });
+});
+
+/** Picks the workspace scope, then the second-step answer. */
+function scriptedDialog(secondStep: string) {
+  return vi.fn(async (_title: string, options: string[]) => {
+    if (options.includes("Only this pattern")) return secondStep;
+    return options.find((option) => option.startsWith("Yes, for this workspace"));
+  });
+}
+
+// In-workspace reads return before the dialog in manual mode, so only outside paths reach it.
+describe("tool-wide read approval outside the workspace", () => {
+  it("offers no any-argument step outside the workspace; a new directory prompts again", async () => {
+    const { runTool, context } = await setup("manual", true, [], { "*": "ask", read: "ask" });
+    const outside = await makeTempDir("pi-outside-read-");
+    const other = await makeTempDir("pi-other-read-");
+    context.ui.select = scriptedDialog("Any read call");
+
+    expect((await runTool("read", { path: path.join(outside, "a.txt") }))?.block).toBeUndefined();
+    const prompts = context.ui.select.mock.calls.length;
+    expect(prompts).toBeGreaterThan(0);
+    expect((await runTool("read", { path: path.join(other, "b.txt") }))?.block).toBeUndefined();
+    expect(context.ui.select.mock.calls.some(([, options]) => options.includes("Any read call"))).toBe(false);
+    expect(context.ui.select.mock.calls.length).toBeGreaterThan(prompts);
+  });
+
+  it("prompts again for another outside read after a pattern-only approval", async () => {
+    const { runTool, context } = await setup("manual", true, [], { "*": "ask", read: "ask" });
+    const outside = await makeTempDir("pi-outside-read-");
+    const other = await makeTempDir("pi-other-read-");
+    context.ui.select = scriptedDialog("Only this pattern");
+
+    await runTool("read", { path: path.join(outside, "a.txt") });
+    const prompts = context.ui.select.mock.calls.length;
+    expect(prompts).toBeGreaterThan(0);
+    await runTool("read", { path: path.join(other, "b.txt") });
+    expect(context.ui.select.mock.calls.length).toBeGreaterThan(prompts);
   });
 });

@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { buildHomeReadOnlyAccess, type HomeReadOnlyAccess } from "./home-read-policy.js";
 import { DEFAULT_MASKED_PATTERNS } from "./masked-file-gate.js";
 import type { DomainGateConfig } from "#src/network/config.js";
 
-import { commandContainsUvExecutable } from "../handlers/gates/bash-path-extractor.js";
+import { commandContainsUvExecutable, extractPathCandidateTokens } from "../handlers/gates/bash-path-extractor.js";
 import { resolveSandboxBindPaths, resolveSandboxBindPathsWithinScanBudget } from "./settings.js";
 import {
   buildSandboxRuntimeReadAllowPaths,
@@ -232,6 +234,28 @@ export function buildSrtCommandSpec(input: SrtCommandSpecInput): SrtCommandSpec 
   };
 }
 
+/*
+ * Paths the command names are the masked scan roots. A glob scans its literal prefix (`src/*.ts` scans src).
+ * Other workspace directories are not walked, so their secret files are not masked unless named.
+ */
+async function commandScanRoots(command: string, cwd: string): Promise<string[]> {
+  const roots = (await extractPathCandidateTokens(command)).map((token) => commandPathRoot(token, cwd));
+  return [...new Set(roots.filter((root): root is string => root !== null).map(canonicalPath))];
+}
+
+/** The existing path a token names, or null for words that are not paths (`git`, `status`, `-r`). */
+function commandPathRoot(token: string, cwd: string): string | null {
+  const glob = token.search(/[*?[]/);
+  const literal = glob === -1 ? token : token.slice(0, glob);
+  const expanded = literal.startsWith("~") ? join(homedir(), literal.slice(1)) : literal;
+  const target = resolve(cwd, expanded || ".");
+  if (existsSync(target)) return target;
+  // A glob that ends mid-name (`src/a*`) scans the directory it sits in.
+  if (glob === -1) return null;
+  const parent = dirname(target);
+  return existsSync(parent) ? parent : null;
+}
+
 export async function buildSrtCommandSpecAsync(
   input: SrtCommandSpecInput,
   maxScanDurationMs = DEFAULT_SCAN_DURATION_MS,
@@ -280,7 +304,8 @@ export async function buildSrtCommandSpecAsync(
   );
   // Unscannable roots reach the user before the post-scan path checks run.
   const scannedPlan = await buildMaskedCommandShimPlanAsync(input.command, scanProfile, cwd, {
-    scanRoots: withoutApprovedScanRoots(filterMaskedScanRoots(visibleReadPaths, infrastructureRoots), input.scanApprovedRoots ?? []),
+    scanRoots: withoutApprovedScanRoots(filterMaskedScanRoots(await commandScanRoots(input.command, cwd), infrastructureRoots), input.scanApprovedRoots ?? []),
+    commandRootsOnly: true,
     deadline,
     maxScanDurationMs,
   });

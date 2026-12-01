@@ -51,6 +51,11 @@ export interface PromptPermissionDetails {
   forcePromptInYolo?: boolean;
   /** Override label for the "for this session" dialog option. */
   sessionLabel?: string;
+  /** Override labels for the "for this workspace" and "globally" options; name the stored pattern. */
+  workspaceLabel?: string;
+  globalLabel?: string;
+  /** Second-step option widening a remembered scope to every call of the tool. */
+  anyArgsLabel?: string;
   /** Disable all remembered approval choices for one-time prompts. */
   allowSession?: boolean;
   /** False offers once or this-session grants only (no workspace/global). Used when a policy deny is overridden by the user. */
@@ -193,6 +198,9 @@ function dialogKey(
     details.requestDigest,
     details.message,
     details.sessionLabel ?? "",
+    details.workspaceLabel ?? "",
+    details.globalLabel ?? "",
+    details.anyArgsLabel ?? "",
     details.allowSession ?? null,
     details.allowPersist ?? null,
     forcePromptInYolo,
@@ -299,6 +307,9 @@ export class PermissionPrompter implements PermissionPrompterApi {
             ? { allowSession: false, allowWorkspace: false, allowGlobal: false }
             : {
                 ...(details.sessionLabel ? { sessionLabel: details.sessionLabel } : {}),
+                ...(details.workspaceLabel ? { workspaceLabel: details.workspaceLabel } : {}),
+                ...(details.globalLabel ? { globalLabel: details.globalLabel } : {}),
+                ...(details.anyArgsLabel ? { anyArgsLabel: details.anyArgsLabel } : {}),
                 ...(details.allowPersist === false
                   ? { allowWorkspace: false, allowGlobal: false }
                   : { allowWorkspace: Boolean(ctx.cwd) }),

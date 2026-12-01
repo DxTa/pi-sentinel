@@ -394,5 +394,9 @@ describe("readForwardedPermissionResponse", () => {
     expect(readForwardedPermissionResponse(null, write("system.json", {}))).not.toHaveProperty("humanDecided");
     expect(readForwardedPermissionResponse(null, write("spoof.json", { humanDecided: "yes" })))
       .not.toHaveProperty("humanDecided");
+    expect(readForwardedPermissionResponse(null, write("tool-wide.json", { approved: true, state: "approved_for_session", anyArgs: true })))
+      .toMatchObject({ anyArgs: true });
+    expect(readForwardedPermissionResponse(null, write("spoof-any.json", { anyArgs: "yes" })))
+      .not.toHaveProperty("anyArgs");
   });
 });

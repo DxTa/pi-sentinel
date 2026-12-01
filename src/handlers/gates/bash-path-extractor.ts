@@ -929,7 +929,7 @@ export async function commandContainsUvExecutable(command: string): Promise<bool
   }
 }
 
-async function extractPathCandidateTokens(command: string): Promise<string[]> {
+export async function extractPathCandidateTokens(command: string): Promise<string[]> {
   if (shouldForceTokenizerFallback()) {
     return collectPathCandidateTokensFallback(command);
   }

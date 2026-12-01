@@ -333,6 +333,7 @@ export function readForwardedPermissionResponse(
           ? parsed.denialReason
           : undefined,
       ...(parsed.humanDecided === true ? { humanDecided: true as const } : {}),
+      ...(parsed.anyArgs === true ? { anyArgs: true as const } : {}),
       responderSessionId: parsed.responderSessionId,
       respondedAt:
         typeof parsed.respondedAt === "number"

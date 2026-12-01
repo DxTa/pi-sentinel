@@ -26,6 +26,8 @@ export interface MaskedCommandShimPlanOptions {
   maxEntries?: number;
   maxDepth?: number;
   maxScanDurationMs?: number;
+  /** Scan only scanRoots, not the working directory. Whole-dir denies under cwd still apply. */
+  commandRootsOnly?: boolean;
 }
 
 /** A scan root whose masked-file scan failed; the caller must approve it before the command runs. */
@@ -355,7 +357,7 @@ export function buildMaskedCommandShimPlan(
   const scanRoots = options.skipWorkspaceScan
     ? []
     : expandMaskedScanRoots([
-        cwd,
+        ...(options.commandRootsOnly ? [] : [cwd]),
         ...(options.scanRoots ?? []),
       ], profile);
   // Mask classification is security-critical. A partial scan cannot prove that
@@ -424,7 +426,7 @@ export async function buildMaskedCommandShimPlanAsync(
   const scanRoots = options.skipWorkspaceScan
     ? []
     : expandMaskedScanRoots([
-        cwd,
+        ...(options.commandRootsOnly ? [] : [cwd]),
         ...(options.scanRoots ?? []),
       ], profile).filter(isScannableRoot);
   const scannedMaskedFiles: string[] = [];

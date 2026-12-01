@@ -216,22 +216,16 @@ export async function runGateCheck(
 
   // 6. Record immediate session approval(s) and persist scoped approval(s)
   if (gateResult.action === "allow" && approvalKind && descriptor.sessionApproval) {
-    const patterns = "patterns" in descriptor.sessionApproval
-      ? descriptor.sessionApproval.patterns
-      : [descriptor.sessionApproval.pattern];
+    const rule = gateResult.approval?.anyArgs && descriptor.toolWideApproval
+      ? descriptor.toolWideApproval
+      : descriptor.sessionApproval;
+    const patterns = "patterns" in rule ? rule.patterns : [rule.pattern];
 
     for (const pattern of patterns) {
-      if (approvalKind === "session") {
-        deps.approveSessionRule(descriptor.sessionApproval.surface, pattern);
-        continue;
+      deps.approveSessionRule(rule.surface, pattern);
+      if (approvalKind !== "session") {
+        deps.persistPermissionRule(approvalKind, rule.surface, pattern);
       }
-
-      deps.approveSessionRule(descriptor.sessionApproval.surface, pattern);
-      deps.persistPermissionRule(
-        approvalKind,
-        descriptor.sessionApproval.surface,
-        pattern,
-      );
     }
   }
 

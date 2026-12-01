@@ -472,3 +472,39 @@ describe("describeToolGate auto hard rules for protected targets", () => {
       expect(descriptor.promptDetails).toMatchObject({ autoModeHardRuleHit: true });
     });
 });
+
+describe("describeToolGate tool-wide approval", () => {
+  it("offers any-argument approval for path tools, storing the tool with a wildcard", () => {
+    const descriptor = describeToolGate(context("read", { path: "src/a.ts" }), check("read"));
+    expect(descriptor.sessionApproval).toEqual({ surface: "read", pattern: "src/*" });
+    expect(descriptor.toolWideApproval).toEqual({ surface: "read", pattern: "*" });
+    expect(descriptor.promptDetails.anyArgsLabel).toBe("Any read call");
+    expect(descriptor.promptDetails.workspaceLabel).toContain("src/*");
+  });
+
+  it("never offers any-argument approval for bash", () => {
+    const command = "pytest -q";
+    const descriptor = describeToolGate(context("bash", { command }), { ...check("bash"), command });
+    expect(descriptor.toolWideApproval).toBeUndefined();
+    expect(descriptor.promptDetails.anyArgsLabel).toBeUndefined();
+  });
+
+  it("skips the second step when the stored pattern is already a wildcard", () => {
+    const descriptor = describeToolGate(context("agentic_web_fetch", { url: "https://x" }), check("agentic_web_fetch"));
+    expect(descriptor.toolWideApproval).toBeUndefined();
+    expect(descriptor.promptDetails.anyArgsLabel).toBeUndefined();
+  });
+
+  it("widens MCP to the exact server:tool target, not the whole server", () => {
+    const descriptor = describeToolGate(context("mcp", { tool: "tool" }), { ...check("mcp"), target: "srv:tool" });
+    expect(descriptor.toolWideApproval).toEqual({ surface: "mcp", pattern: "srv:tool" });
+    expect(descriptor.promptDetails.anyArgsLabel).toBe("Any srv:tool call");
+  });
+
+  it("offers no any-argument approval for a path outside the workspace, which stays per directory", () => {
+    const descriptor = describeToolGate(context("read", { path: "/elsewhere/a.txt" }), check("read"));
+    expect(descriptor.sessionApproval).toBeDefined();
+    expect(descriptor.toolWideApproval).toBeUndefined();
+    expect(descriptor.promptDetails.anyArgsLabel).toBeUndefined();
+  });
+});

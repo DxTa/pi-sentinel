@@ -16,6 +16,8 @@ export type PermissionPromptDecision = {
    * rather than "user_approved" in the permissions:decision broadcast.
    */
   autoApproved?: true;
+  /** True when a scope approval also covers every call of the tool, whatever its arguments. */
+  anyArgs?: true;
   /**
    * True only when a person chose this answer in a permission dialog. Failures,
    * timeouts, dismissed dialogs, and auto-approvals leave it unset so they never
@@ -35,6 +37,7 @@ const APPROVE_OPTION = "Yes";
 const APPROVE_FOR_SESSION_OPTION = "Yes, for this session";
 const APPROVE_FOR_WORKSPACE_OPTION = "Yes, for this workspace";
 const APPROVE_GLOBALLY_OPTION = "Yes, globally";
+const APPROVE_ONLY_PATTERN_OPTION = "Only this pattern";
 const DENY_OPTION = "No";
 const DENY_WITH_REASON_OPTION = "No, provide reason";
 const PERMISSION_DECISION_OPTIONS = [
@@ -104,6 +107,23 @@ export interface RequestPermissionOptions {
   allowWorkspace?: boolean;
   /** Whether global persistence is available for this prompt. */
   allowGlobal?: boolean;
+  /** Second-step option that widens a remembered scope to every call of the tool. Omit to skip the step. */
+  anyArgsLabel?: string;
+}
+
+/** After a remembered-scope pick: pattern only, or every call of the tool. A dismissed step does not approve. */
+async function withToolWideChoice(
+  ui: PermissionDecisionUi,
+  title: string,
+  approval: PermissionPromptDecision,
+  anyArgsLabel: string | undefined,
+): Promise<PermissionPromptDecision> {
+  if (!anyArgsLabel) return humanDecision(approval);
+
+  const selected = await ui.select(`${title}\nApply to:`, [APPROVE_ONLY_PATTERN_OPTION, anyArgsLabel]);
+  if (selected === anyArgsLabel) return humanDecision({ ...approval, anyArgs: true });
+  if (selected === APPROVE_ONLY_PATTERN_OPTION) return humanDecision(approval);
+  return createDeniedPermissionDecision();
 }
 
 export async function requestPermissionDecisionFromUi(
@@ -137,15 +157,15 @@ export async function requestPermissionDecisionFromUi(
   }
 
   if (allowSession && selected === sessionOption) {
-    return humanDecision({ approved: true, state: "approved_for_session" });
+    return withToolWideChoice(ui, title, { approved: true, state: "approved_for_session" }, options?.anyArgsLabel);
   }
 
   if (allowWorkspace && selected === workspaceOption) {
-    return humanDecision({ approved: true, state: "approved_for_workspace" });
+    return withToolWideChoice(ui, title, { approved: true, state: "approved_for_workspace" }, options?.anyArgsLabel);
   }
 
   if (allowGlobal && selected === globalOption) {
-    return humanDecision({ approved: true, state: "approved_globally" });
+    return withToolWideChoice(ui, title, { approved: true, state: "approved_globally" }, options?.anyArgsLabel);
   }
 
   if (selected === DENY_WITH_REASON_OPTION) {

@@ -1195,6 +1195,9 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
   });
 
   const permissionsService: PermissionsService = {
+    getMode() {
+      return getModeLayers(runtime, runtime.runtimeContext?.cwd).effective;
+    },
     checkPermission(surface, value, agentName) {
       const input = buildInputForSurface(surface, value);
       const sessionRules = runtime.sessionRules.getRuleset();

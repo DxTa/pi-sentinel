@@ -4,7 +4,7 @@ import type { PermissionPromptDecision } from "./permission-dialog";
 export type PermissionGateResult =
   | {
       action: "allow";
-      approval?: { kind: "session" | "workspace" | "global" };
+      approval?: { kind: "session" | "workspace" | "global"; anyArgs?: true };
     }
   | { action: "block"; reason: string };
 
@@ -38,6 +38,11 @@ export interface PermissionGateParams {
     unavailableReason: string;
     userDeniedReason: (decision: PermissionPromptDecision) => string;
   };
+}
+
+/** Carries the second-step any-argument choice to the runner; absent for pattern-only approvals. */
+function anyArgsFlag(decision: PermissionPromptDecision): { anyArgs?: true } {
+  return decision.anyArgs ? { anyArgs: true } : {};
 }
 
 /**
@@ -79,13 +84,13 @@ export async function applyPermissionGate(
       return { action: "block", reason: messages.userDeniedReason(decision) };
     }
     if (decision.state === "approved_for_session") {
-      return { action: "allow", approval: { kind: "session" } };
+      return { action: "allow", approval: { kind: "session", ...anyArgsFlag(decision) } };
     }
     if (decision.state === "approved_for_workspace") {
-      return { action: "allow", approval: { kind: "workspace" } };
+      return { action: "allow", approval: { kind: "workspace", ...anyArgsFlag(decision) } };
     }
     if (decision.state === "approved_globally") {
-      return { action: "allow", approval: { kind: "global" } };
+      return { action: "allow", approval: { kind: "global", ...anyArgsFlag(decision) } };
     }
   }
 
