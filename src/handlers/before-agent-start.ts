@@ -3,10 +3,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-import {
-  createActiveToolsCacheKey,
-  createBeforeAgentStartPromptStateKey,
-} from "#src/before-agent-start-cache";
+import { createBeforeAgentStartPromptStateKey } from "#src/before-agent-start-cache";
 import type { PermissionSession } from "#src/permission-session";
 import { resolveSkillPromptEntries } from "#src/skill-prompt-sanitizer";
 import { sanitizeAvailableToolsSection } from "#src/system-prompt-sanitizer";
@@ -37,9 +34,16 @@ export function shouldExposeTool(
  *
  * Constructor deps:
  * - `session` — encapsulates all mutable session state
- * - `toolRegistry` — Pi tool API subset (getAll + setActive)
+ * - `toolRegistry` — Pi tool API subset (getAll + getActive + setActive)
  */
 export class AgentPrepHandler {
+  /**
+   * Prompt returned for the current prompt-state key. Pi applies a returned
+   * systemPrompt to one run only, so a cache hit must return it again;
+   * returning {} would send the unsanitized prompt and break the provider cache.
+   */
+  private cachedPrompt: string | undefined;
+
   constructor(
     private readonly session: PermissionSession,
     private readonly toolRegistry: ToolRegistry,
@@ -55,28 +59,7 @@ export class AgentPrepHandler {
     session.refreshConfig(ctx);
 
     const agentName = session.resolveAgentName(ctx, event.systemPrompt);
-    const allTools = this.toolRegistry.getAll();
-    const allowedTools: string[] = [];
-
-    for (const tool of allTools) {
-      const toolName = getToolNameFromValue(tool);
-      if (!toolName) {
-        continue;
-      }
-      if (
-        shouldExposeTool(toolName, agentName, (t, a) =>
-          session.getToolPermission(t, a),
-        )
-      ) {
-        allowedTools.push(toolName);
-      }
-    }
-
-    const activeToolsCacheKey = createActiveToolsCacheKey(allowedTools);
-    if (session.shouldUpdateActiveTools(activeToolsCacheKey)) {
-      this.toolRegistry.setActive(allowedTools);
-      session.commitActiveToolsCacheKey(activeToolsCacheKey);
-    }
+    const allowedTools = this.syncActiveTools(agentName);
 
     const promptStateCacheKey = createBeforeAgentStartPromptStateKey({
       agentName,
@@ -87,7 +70,9 @@ export class AgentPrepHandler {
     });
 
     if (!session.shouldUpdatePromptState(promptStateCacheKey)) {
-      return {};
+      return this.cachedPrompt === undefined
+        ? {}
+        : { systemPrompt: this.cachedPrompt };
     }
 
     session.commitPromptStateCacheKey(promptStateCacheKey);
@@ -104,10 +89,64 @@ export class AgentPrepHandler {
     );
     session.setActiveSkillEntries(skillPromptResult.entries);
 
-    if (skillPromptResult.prompt !== event.systemPrompt) {
-      return { systemPrompt: skillPromptResult.prompt };
+    this.cachedPrompt =
+      skillPromptResult.prompt === event.systemPrompt
+        ? undefined
+        : skillPromptResult.prompt;
+    return this.cachedPrompt === undefined
+      ? {}
+      : { systemPrompt: this.cachedPrompt };
+  }
+
+  /**
+   * Diffs the active tools against policy: drops denied tools, restores tools
+   * this handler hid once allowed again, and calls setActive only when the
+   * result differs. Never activates a tool it did not hide.
+   */
+  private syncActiveTools(agentName: string | null): string[] {
+    const { session, toolRegistry } = this;
+    const registered = new Set(
+      toolRegistry
+        .getAll()
+        .map(getToolNameFromValue)
+        .filter((name): name is string => name !== null),
+    );
+    const isExposed = (toolName: string): boolean =>
+      shouldExposeTool(toolName, agentName, (t, a) =>
+        session.getToolPermission(t, a),
+      );
+
+    const current = toolRegistry.getActive();
+    const hidden = new Set(session.getHiddenToolNames());
+    const next: string[] = [];
+
+    for (const toolName of current) {
+      if (isExposed(toolName)) {
+        next.push(toolName);
+      } else {
+        hidden.add(toolName);
+      }
     }
 
-    return {};
+    for (const toolName of hidden) {
+      if (!registered.has(toolName)) {
+        hidden.delete(toolName);
+      } else if (isExposed(toolName)) {
+        hidden.delete(toolName);
+        if (!next.includes(toolName)) {
+          next.push(toolName);
+        }
+      }
+    }
+
+    session.setHiddenToolNames(hidden);
+    if (!isSameToolSet(current, next)) {
+      toolRegistry.setActive(next);
+    }
+    return next;
   }
+}
+
+function isSameToolSet(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name) => b.includes(name));
 }

@@ -71,7 +71,8 @@ export class PermissionSession {
   private readonly sessionRules = new SessionRules();
   private skillEntries: SkillPromptEntry[] = [];
   private knownAgentName: string | null = null;
-  private toolsCacheKey: string | null = null;
+  /** Tools sentinel hid via policy; restored only when policy allows them again. */
+  private hiddenToolNames = new Set<string>();
   private promptCacheKey: string | null = null;
 
   constructor(
@@ -165,7 +166,7 @@ export class PermissionSession {
       ctx.cwd,
     );
     this.skillEntries = [];
-    this.toolsCacheKey = null;
+    this.hiddenToolNames = new Set();
     this.promptCacheKey = null;
     this.activate(ctx);
   }
@@ -177,7 +178,7 @@ export class PermissionSession {
   shutdown(): void {
     this.sessionRules.clear();
     this.skillEntries = [];
-    this.toolsCacheKey = null;
+    this.hiddenToolNames = new Set();
     this.promptCacheKey = null;
     this.deactivate();
   }
@@ -192,18 +193,18 @@ export class PermissionSession {
       this.context?.cwd,
     );
     this.skillEntries = [];
-    this.toolsCacheKey = null;
+    this.hiddenToolNames = new Set();
     this.promptCacheKey = null;
   }
 
   // ── Agent-start caching ────────────────────────────────────────────────
 
-  shouldUpdateActiveTools(cacheKey: string): boolean {
-    return this.toolsCacheKey !== cacheKey;
+  getHiddenToolNames(): ReadonlySet<string> {
+    return this.hiddenToolNames;
   }
 
-  commitActiveToolsCacheKey(cacheKey: string): void {
-    this.toolsCacheKey = cacheKey;
+  setHiddenToolNames(names: ReadonlySet<string>): void {
+    this.hiddenToolNames = new Set(names);
   }
 
   shouldUpdatePromptState(cacheKey: string): boolean {
