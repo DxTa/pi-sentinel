@@ -104,6 +104,7 @@ import { normalizeSandboxConfig, resolveSandboxProfile, type SandboxConfig, vali
 import type { ResolvedSandboxProfile, UnmaskedPath } from "./sandbox/types.js";
 import {
   hasDockerEndpointOverride,
+  isContainerCliCommand,
   isDockerDaemonCommand,
   isHostFallbackGranted,
   isHostCapabilityBootstrapCommand,
@@ -698,13 +699,19 @@ async function resolveMaskedAuthAccess(
 
 // ── Main extension ───────────────────────────────────────────────────────
 
-async function resolveBashSandboxAccess(
+/**
+ * Decides whether a bash command runs in SRT or on the host. With `containerHostRun` (auto and yolo modes),
+ * docker/podman commands run on the host: daemon access is already host-admin equivalent, and SRT cannot
+ * reliably reach every daemon socket layout. Protected reads and endpoint overrides keep their gates.
+ */
+export async function resolveBashSandboxAccess(
   command: string,
   cwd: string,
   repoRoot: string,
   config: SandboxConfig,
   bypassed: boolean,
   yolo: boolean,
+  containerHostRun: boolean,
 ): Promise<{
   protectedReadPaths: string[];
   sandboxed: boolean;
@@ -715,15 +722,18 @@ async function resolveBashSandboxAccess(
   const protectedReadPaths = await protectedBashReadPaths(command, cwd);
   const hasProtectedRead = protectedReadPaths.length > 0;
   const implicitAuth = await detectImplicitAuthAccess(command, repoRoot, { yolo });
-  const dockerRequiresSrt = config.enabled && isDockerDaemonCommand(command);
+  const containerCommand = config.enabled && isDockerDaemonCommand(command);
+  const containerOnHost = containerCommand && containerHostRun && (bypassed || isContainerCliCommand(command));
+  const dockerRequiresSrt = containerCommand && !containerOnHost;
   const fileAuthRequiresSrt = config.enabled
     && (implicitAuth?.candidatePaths.length ?? 0) > 0
-    && !implicitAuth?.needsSocketFallback;
+    && !implicitAuth?.needsSocketFallback
+    && !(containerOnHost && implicitAuth?.kind === "docker-auth");
   const hostFallbackGranted = isHostFallbackGranted(command, [...(config.hostFallbackCommands ?? []), ...getSessionHostFallbacks()]);
   const forceSrt = !hostFallbackGranted && (hasProtectedRead || dockerRequiresSrt || fileAuthRequiresSrt);
   const sandboxed = config.enabled
     && config.backend === "srt"
-    && (forceSrt || (!bypassed && !hostFallbackGranted));
+    && (forceSrt || (!bypassed && !hostFallbackGranted && !containerOnHost));
 
   // Redaction hides stdout only; a file written from a credential read would escape it.
   const credentialReads = protectedReadPaths.filter((path) => isProtectedCredentialReadPath(path, cwd));
@@ -740,7 +750,7 @@ async function resolveBashSandboxAccess(
     };
   }
 
-  if (dockerRequiresSrt && hasDockerEndpointOverride(command)) {
+  if (containerCommand && hasDockerEndpointOverride(command)) {
     return {
       protectedReadPaths,
       sandboxed,
@@ -1817,6 +1827,7 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
           sc,
           bypassesSandbox(bashCommand, ctx.cwd),
           runtime.config.mode === "yolo",
+          runtime.config.mode === "auto" || runtime.config.mode === "yolo",
         );
         const srtRetry = failedSrtCommands.delete(JSON.stringify([ctx.cwd, bashCommand]));
         hostRunBlock = access.blockReason
@@ -2314,6 +2325,7 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
         sc,
         shouldBypassSandboxCommand(event.command, sc.bypassCommands),
         runtime.config.mode === "yolo",
+        runtime.config.mode === "auto" || runtime.config.mode === "yolo",
       );
       if (sandboxAccess.blockReason) return blockedUserBash(sandboxAccess.blockReason);
       protectedReadPaths = sandboxAccess.protectedReadPaths;

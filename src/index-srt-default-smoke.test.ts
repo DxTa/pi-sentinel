@@ -1677,6 +1677,25 @@ describe("piPermissionSystemExtension SRT default smoke", () => {
     },
   );
 
+  it.each(["docker version", "podman ps"])("runs %s on the host in yolo with no sandbox wrapper", async (command) => {
+    const agentDir = await makeTempDir("pi-permission-agent-");
+    const projectDir = await makeTempDir("pi-permission-project-");
+    await makeSyntheticHome();
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await writeExtensionConfig(agentDir, {
+      mode: "yolo",
+      permission: { "*": "allow", bash: { "*": "allow" }, external_directory: { "*": "allow" } },
+      sandbox: { enabled: true, backend: "srt", defaultProfile: "online-dev", bypassCommands: [] },
+    });
+
+    const pi = createFakePi();
+    piPermissionSystemExtension(pi as never);
+    const event = { toolName: "bash", input: { command } };
+    const result = await pi.handlers.get("tool_call")?.(event, createContext(projectDir) as never);
+    expect(result).toBeUndefined();
+    expect(event.input.command).toBe(command);
+  });
+
   it.each(["tool_call", "user_bash"] as const)(
     "blocks command-level Docker host overrides on %s",
     async (surface) => {

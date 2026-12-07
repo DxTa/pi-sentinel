@@ -55,10 +55,7 @@ export function isHostCapabilityBootstrapCommand(command: string): boolean {
 }
 
 function isDockerExecutable(executable: string): boolean {
-  return executable === "docker"
-    || executable === "docker-compose"
-    || executable.endsWith("/docker")
-    || executable.endsWith("/docker-compose");
+  return ["docker", "docker-compose", "podman"].some((name) => executable === name || executable.endsWith(`/${name}`));
 }
 
 export function isDockerCommand(command: string): boolean {
@@ -98,7 +95,7 @@ export function isHostFallbackGranted(command: string, grants: readonly string[]
 export function isDockerDaemonCommand(command: string): boolean {
   const normalized = normalizeEscapedShellWordCharacters(command);
   const parsed = bashInnerCommands(command) ?? bashInnerCommands(normalized);
-  if (!parsed) return /\b(?:docker|docker-compose)\b/.test(normalized);
+  if (!parsed) return /\b(?:docker|docker-compose|podman)\b/.test(normalized);
 
   const commands = parsed.commands.map(dockerCommandWords);
   if (commands.some((words) =>
@@ -106,12 +103,25 @@ export function isDockerDaemonCommand(command: string): boolean {
   )) return true;
   return parsed.opaque
     && !commands.some((words) => words !== null && isDockerExecutable(words[0] ?? "") && isDockerClientOnly(words))
-    && /\b(?:docker|docker-compose)\b/.test(normalized);
+    && /\b(?:docker|docker-compose|podman)\b/.test(normalized);
+}
+
+/** True when every command segment is a plain docker, docker-compose or podman command: literal words, no redirects. */
+export function isContainerCliCommand(command: string): boolean {
+  const segments = splitBashSegments(command);
+  if (!segments?.length) return false;
+  return segments.every((segment) => {
+    if (/[<>]/.test(segment)) return false;
+    const words = bashLiteralWords(segment);
+    return words !== null && isDockerExecutable(words[0] ?? "");
+  });
 }
 
 const DOCKER_GLOBAL_VALUE_OPTIONS = new Set([
   "--config", "--context", "--host", "-c", "-H", "--log-level",
   "--tlscacert", "--tlscert", "--tlskey",
+  // Podman remote selectors.
+  "--url", "--connection", "--remote", "-r", "--identity",
 ]);
 
 function hasDockerEndpointGlobalOption(args: string[]): boolean {
@@ -127,16 +137,16 @@ function mutatesDockerEndpointEnvironment(segment: string): boolean {
   const words = dockerCommandWords(segment);
   if (!words?.length) return false;
   const assignmentOnly = words.every((word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
-  if (assignmentOnly && words.some((word) => /^DOCKER_(?:HOST|CONTEXT|CONFIG)=/.test(word))) return true;
+  if (assignmentOnly && words.some((word) => /^(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))=/.test(word))) return true;
 
   const commandIndex = words[0] === "builtin" ? 1 : 0;
   const command = words[commandIndex];
   const args = words.slice(commandIndex + 1);
   if (["export", "unset", "declare", "typeset", "read"].includes(command ?? "")) {
-    return args.some((arg) => /^DOCKER_(?:HOST|CONTEXT|CONFIG)(?:=|$)/.test(arg) || /[$`]/.test(arg));
+    return args.some((arg) => /^(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))(?:=|$)/.test(arg) || /[$`]/.test(arg));
   }
   if (command === "printf") {
-    return args[0] === "-v" && (/^DOCKER_(?:HOST|CONTEXT|CONFIG)$/.test(args[1] ?? "") || /[$`]/.test(args[1] ?? ""));
+    return args[0] === "-v" && (/^(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))$/.test(args[1] ?? "") || /[$`]/.test(args[1] ?? ""));
   }
   return command === "eval" || command === "source" || command === ".";
 }
@@ -146,7 +156,7 @@ function hasDockerEndpointEnvironmentReset(prefix: string[]): boolean {
   if (envIndex < 0) return false;
   const args = prefix.slice(envIndex + 1).join(" ");
   return /(?:^|\s)(?:-i|--ignore-environment)(?:\s|$)/.test(args)
-    || /(?:^|\s)(?:-u\s*DOCKER_(?:HOST|CONTEXT|CONFIG)|--unset(?:=|\s+)DOCKER_(?:HOST|CONTEXT|CONFIG))(?:\s|$)/.test(args);
+    || /(?:^|\s)(?:-u\s*(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))|--unset(?:=|\s+)(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION)))(?:\s|$)/.test(args);
 }
 
 function simpleCommandHasDockerEndpointOverride(segment: string): boolean {
@@ -157,15 +167,15 @@ function simpleCommandHasDockerEndpointOverride(segment: string): boolean {
   if (dockerIndex < 0) return false;
   const prefix = words.slice(0, dockerIndex);
   const args = words.slice(dockerIndex + 1);
-  return prefix.some((word) => /^DOCKER_(?:HOST|CONTEXT|CONFIG)=/.test(word))
+  return prefix.some((word) => /^(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))=/.test(word))
     || hasDockerEndpointEnvironmentReset(prefix)
     || hasDockerEndpointGlobalOption(args);
 }
 
 function hasOpaqueDockerEnvironmentMutation(command: string): boolean {
-  if (/\bDOCKER_(?:HOST|CONTEXT|CONFIG)=[^\r\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/\b(?:export|unset|declare|typeset|read)\b[^\r\n]*\bDOCKER_(?:HOST|CONTEXT|CONFIG)\b[^\r\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/\benv\b[^\r\n]*?(?:--ignore-environment|(?:^|\s)-i(?:\s|$)|--unset(?:=|\s+)|-u\s*)[^\r\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
+  if (/\b(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))=[^\r\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/\b(?:export|unset|declare|typeset|read)\b[^\r\n]*\b(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))\b[^\r\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/\benv\b[^\r\n]*?(?:--ignore-environment|(?:^|\s)-i(?:\s|$)|--unset(?:=|\s+)|-u\s*)[^\r\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
   return false;
 }
 
@@ -195,16 +205,16 @@ function hasDockerEndpointOverrideInSegments(segments: string[], depth = 0): boo
 }
 
 function hasOpaqueDockerEndpointSelector(command: string): boolean {
-  if (/(?:^|[\s"'(])(?:--host|--context|-H|-c)(?:=|\s)/.test(command)) return true;
-  if (/\bDOCKER_(?:HOST|CONTEXT|CONFIG)=[^\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/\b(?:export|unset|declare|typeset|read)\b[^\n]*\bDOCKER_(?:HOST|CONTEXT|CONFIG)\b[^\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/\b(?:export|unset|declare|typeset|read)\b[^\n]*[$`][^\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/\benv\b[^\n]*?(?:--ignore-environment|(?:^|\s)-i(?:\s|$))[^\r\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/\benv\b[^\n]*?(?:--unset(?:=|\s+)|-u\s*)DOCKER_(?:HOST|CONTEXT|CONFIG)\b[^\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/\benv\b[^\n]*?(?:-S\s+|--split-string(?:=|\s+))[^\n]*(?:-i|--ignore-environment|-u\s*DOCKER_(?:HOST|CONTEXT|CONFIG)|--unset(?:=|\s+)DOCKER_(?:HOST|CONTEXT|CONFIG)|DOCKER_(?:HOST|CONTEXT|CONFIG)=)[^\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/\b(?:eval|source)\b[^\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  if (/(?:^|[;&]\s*)\.\s+[^\n]*\bdocker(?:-compose)?\b/.test(command)) return true;
-  return /\bdocker(?:-compose)?\s+(?:--\S+\s+)*["']?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]+\}|[@*])/.test(command);
+  if (/(?:^|[\s"'(])(?:--host|--context|--url|--connection|--remote|-H|-c)(?:=|\s)/.test(command)) return true;
+  if (/\b(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))=[^\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/\b(?:export|unset|declare|typeset|read)\b[^\n]*\b(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))\b[^\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/\b(?:export|unset|declare|typeset|read)\b[^\n]*[$`][^\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/\benv\b[^\n]*?(?:--ignore-environment|(?:^|\s)-i(?:\s|$))[^\r\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/\benv\b[^\n]*?(?:--unset(?:=|\s+)|-u\s*)(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))\b[^\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/\benv\b[^\n]*?(?:-S\s+|--split-string(?:=|\s+))[^\n]*(?:-i|--ignore-environment|-u\s*(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))|--unset(?:=|\s+)(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))|(?:DOCKER_(?:HOST|CONTEXT|CONFIG)|CONTAINER_(?:HOST|CONNECTION))=)[^\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/\b(?:eval|source)\b[^\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  if (/(?:^|[;&]\s*)\.\s+[^\n]*\b(?:docker(?:-compose)?|podman)\b/.test(command)) return true;
+  return /\b(?:docker(?:-compose)?|podman)\s+(?:--\S+\s+)*["']?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]+\}|[@*])/.test(command);
 }
 
 export function hasDockerEndpointOverride(command: string): boolean {

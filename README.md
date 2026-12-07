@@ -80,7 +80,7 @@ Bundled defaults: [`config.json`](config.json). Precedence and all options: [ref
 
 ## What the defaults do
 
-- Approved Bash runs on the host, not in the sandbox (`bypassCommands: ["*"]`). Commands touching credentials, dotenv files, or Docker still go through SRT. Use `bypassCommands: []` to sandbox everything.
+- Approved Bash runs on the host, not in the sandbox (`bypassCommands: ["*"]`). Commands touching credentials or dotenv files still go through SRT. Docker and Podman go through SRT in `manual`; in `auto` and `yolo` they run on the host, even with `bypassCommands: []` (each part of the command must be a plain `docker`, `docker-compose` or `podman` call with no redirects, unless bypassed). Use `bypassCommands: []` to sandbox everything else.
 - When SRT blocks a command (credential access, Docker endpoint override, SRT unavailable), Pi asks once: Allow once runs it on the host, Deny keeps it blocked. Bash deny rules still apply first. `yolo` never prompts; blocks stay blocks.
 - When a sandboxed command fails with a permission error, the identical retry asks once to run outside SRT. Deny runs it inside SRT again.
 - `sandbox.hostFallbackCommands` (for example `["docker build"]`) lists command prefixes that run on the host without a prompt. Such commands skip output redaction, so a command that prints `.env` values exposes them to the model.

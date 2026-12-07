@@ -4,6 +4,7 @@
 
 Standalone Git distribution prepared for `DxTa/pi-sentinel`.
 
+- `auto` and `yolo`: `docker`, `docker-compose` and `podman` commands run on the host and reach the daemon. They failed in SRT with Podman machine and other socket layouts. Endpoint overrides (`-H`, `--context`, `DOCKER_HOST=`, podman `--url`, `--connection`, `--remote`, `CONTAINER_HOST=`, `CONTAINER_CONNECTION=`) stay blocked. Their output is not redacted. `manual` keeps Docker in SRT and now routes Podman there too.
 - **Breaking:** config is read only from `~/.pi/agent/sentinel.json` and `<project>/.pi/sentinel.json`. `permissions.json`, the legacy config files, `domain-gate.json`, and the `yoloMode`/`yoloAutoMode` flags are no longer read. Rename `permissions.json` to `sentinel.json`; a warning names the old file when only it exists.
 - Renamed the `yolo-auto` mode to `auto`, with no compatibility alias: set `"mode": "auto"`. Environment variables are `PI_SENTINEL_AUTO_MODEL_DIR` and `PI_SENTINEL_AUTO_SOCKET`; the model cache is `runtime/pi-sentinel/auto-mode/models`; calibration logs are `auto-mode-calibration.jsonl`; debug events use the `auto_mode.` prefix.
 - `/sentinel` shows each row's effective value and source scope (`manual (project)`, `on (default)`, `off (project, overrides global)`), with a compact one-line mode chain instead of the paged chain.

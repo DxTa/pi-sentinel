@@ -97,6 +97,9 @@ describe("isDockerDaemonCommand", () => {
     "docker exec app mytool --help",
     "docker run --rm alpine echo --help",
     "/usr/local/bin/docker info",
+    "podman ps",
+    "podman version",
+    "/opt/podman/bin/podman info",
   ])("recognizes Docker daemon command %s", (command) => {
     expect(isDockerDaemonCommand(command)).toBe(true);
   });
@@ -113,6 +116,7 @@ describe("isDockerDaemonCommand", () => {
     "docker --help && echo done",
     "docker -h | cat",
     "docker --help > /tmp/help",
+    "podman --version",
   ])("rejects Docker client-only or compound command %s", (command) => {
     expect(isDockerDaemonCommand(command)).toBe(false);
   });
@@ -157,6 +161,12 @@ describe("hasDockerEndpointOverride", () => {
     "env -i -S 'docker ps'",
     "X=1 DOCKER_HOST=tcp://example.invalid; docker ps",
     "bash -c 'export DOCKER_CONTEXT=production; docker ps'",
+    "podman --url tcp://example.invalid ps",
+    "podman --connection remote ps",
+    "podman --remote ps",
+    "CONTAINER_HOST=tcp://example.invalid podman ps",
+    "export CONTAINER_CONNECTION=remote; podman ps",
+    "bash -c 'CONTAINER_HOST=tcp://example.invalid podman ps'",
   ])("detects command-level Docker host overrides in %s", (command) => {
     expect(hasDockerEndpointOverride(command)).toBe(true);
   });
@@ -170,6 +180,7 @@ describe("hasDockerEndpointOverride", () => {
     "echo DOCKER_HOST=tcp://example.invalid",
     `bash -c 'docker ps'`,
     `bash -c 'docker ps "$FORMAT"'`,
+    "podman ps",
   ])("does not classify unrelated variables as Docker host overrides in %s", (command) => {
     expect(hasDockerEndpointOverride(command)).toBe(false);
   });
