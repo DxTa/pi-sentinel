@@ -4,6 +4,8 @@
 
 Standalone Git distribution prepared for `DxTa/pi-sentinel`.
 
+- Shell secret files `secrets.sh`, `secrets.zsh`, `secrets.bash`, and `.secrets` now get the same value masking as `.env` files: reads show names with `****` values. Bash commands that name one of them have their whole output redacted. Edit results mask `details.diff` and `details.patch` for dotenv, secret, and protected credential targets, so values stay out of the session log. Pi's live edit preview is not masked.
+
 - `auto` and `yolo`: `docker`, `docker-compose` and `podman` commands run on the host and reach the daemon. They failed in SRT with Podman machine and other socket layouts. Endpoint overrides (`-H`, `--context`, `DOCKER_HOST=`, podman `--url`, `--connection`, `--remote`, `CONTAINER_HOST=`, `CONTAINER_CONNECTION=`) stay blocked. Their output is not redacted. `manual` keeps Docker in SRT and now routes Podman there too.
 - **Breaking:** config is read only from `~/.pi/agent/sentinel.json` and `<project>/.pi/sentinel.json`. `permissions.json`, the legacy config files, `domain-gate.json`, and the `yoloMode`/`yoloAutoMode` flags are no longer read. Rename `permissions.json` to `sentinel.json`; a warning names the old file when only it exists.
 - Renamed the `yolo-auto` mode to `auto`, with no compatibility alias: set `"mode": "auto"`. Environment variables are `PI_SENTINEL_AUTO_MODEL_DIR` and `PI_SENTINEL_AUTO_SOCKET`; the model cache is `runtime/pi-sentinel/auto-mode/models`; calibration logs are `auto-mode-calibration.jsonl`; debug events use the `auto_mode.` prefix.
@@ -36,3 +38,10 @@ Standalone Git distribution prepared for `DxTa/pi-sentinel`.
 - Retained upstream `@gotgenes/pi-permission-system` attribution and MIT license.
 
 Release remains gated on replacing the local sandbox-runtime hardening patch with an equivalent released dependency. SRT 0.0.75 was reviewed: it improves related macOS rule ordering and filtering, but still emits `file-write-create` move blocks for denied roots and ancestors, so it is not treated as equivalent.
+
+## Unreleased: fewer repeated auto-mode prompts
+
+- Forwarded subagent permission prompts are shown once. A missing response folder is recreated, and a failed response write retries without a second dialog.
+- Plain `$(...)` bodies are read for auto review, so these commands reach the model and can be approved for the session.
+- `/tmp` and `/private/tmp` are no longer hard-rule roots. Symlinks out of them still are.
+- The auto unit cap counts distinct, non-plumbing commands. Skipped calibration rows record `requestSha256`.

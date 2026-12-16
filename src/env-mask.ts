@@ -213,6 +213,40 @@ export function maskDotenvReadResult(
   return resultLines.join("\n");
 }
 
+/** Mask pi edit diff lines (`+NN body`, `-NN body`, ` NN body`, `   ...`) line by line; lines outside that shape are hidden. */
+export function maskDiffText(diffText: string): string {
+  return diffText.split("\n").map((line) => {
+    if (line === "" || /^ +\.\.\.$/.test(line)) return line;
+    const match = line.match(/^([+ -])(\s*\d+) (.*)$/);
+    if (!match) return MASKED_VALUE;
+    return `${match[1]}${match[2]} ${maskDotenvText(match[3]!)}`;
+  }).join("\n");
+}
+
+/** Unified hunk header, e.g. `@@ -1,2 +1 @@`; anything after the closing `@@` is not a header. */
+const HUNK_HEADER_PATTERN = /^@@ -\d+(,\d+)? \+\d+(,\d+)? @@\r?$/;
+const NO_NEWLINE_MARKER = "\\ No newline at end of file";
+/** Pre-hunk file headers. A path with `=` may carry a secret, so it is hidden. */
+const FILE_HEADER_PATTERN = /^(--- |\+\+\+ )[^=]*$/;
+
+/** Mask a unified patch: file headers and hunk headers stay, body lines keep their sign, and unknown lines are hidden. */
+export function maskPatchText(patchText: string): string {
+  let inHunk = false;
+  return patchText.split("\n").map((line) => {
+    if (HUNK_HEADER_PATTERN.test(line)) {
+      inHunk = true;
+      return line;
+    }
+    if (line === "" || line === NO_NEWLINE_MARKER) return line;
+    if (!inHunk) {
+      return FILE_HEADER_PATTERN.test(line) ? line : MASKED_VALUE;
+    }
+    const sign = line[0];
+    if (sign !== " " && sign !== "+" && sign !== "-") return MASKED_VALUE;
+    return `${sign}${maskDotenvText(line.slice(1))}`;
+  }).join("\n");
+}
+
 export function maskSecretValues(text: string, values: readonly string[]): string {
   // shortcut: exact scanning skips short values to avoid masking common text; assignment lines are masked separately.
   const uniqueLongValues = [...new Set(values.filter((value) => value.length >= MIN_SECRET_VALUE_LENGTH))]

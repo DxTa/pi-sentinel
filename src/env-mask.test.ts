@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { maskDotenvReadResult, maskDotenvText, maskSecretValues, parseDotenvValues, readDotenvSourceWithinLimit } from "./env-mask.js";
+import { maskDiffText, maskDotenvReadResult, maskPatchText, maskDotenvText, maskSecretValues, parseDotenvValues, readDotenvSourceWithinLimit } from "./env-mask.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -221,6 +221,90 @@ describe("maskDotenvReadResult", () => {
   });
 
 
+});
+
+describe("maskPatchText", () => {
+  it("masks hunk body values and keeps file and hunk headers", () => {
+    const patch = [
+      "--- /work/.env",
+      "+++ /work/.env",
+      "@@ -1,2 +1,2 @@",
+      " A=1",
+      "-B=2",
+      "+B=3",
+      "-plain text",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n");
+
+    expect(maskPatchText(patch)).toBe([
+      "--- /work/.env",
+      "+++ /work/.env",
+      "@@ -1,2 +1,2 @@",
+      " A=****",
+      "-B=****",
+      "+B=****",
+      "-****",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n"));
+  });
+
+  it("hides malformed hunk headers and no-newline markers", () => {
+    const patch = [
+      "--- /work/.env",
+      "+++ /work/.env",
+      "@@ TOKEN=plain-secret",
+      "\\TOKEN=plain-secret",
+    ].join("\n");
+
+    expect(maskPatchText(patch)).toBe([
+      "--- /work/.env",
+      "+++ /work/.env",
+      "****",
+      "****",
+    ].join("\n"));
+  });
+});
+
+describe("maskPatchText fail-closed header cases", () => {
+  it("masks hunk header suffixes and pre-hunk header lines that carry a value", () => {
+    expect(maskPatchText("@@ -1 +1 @@ TOKEN=plain-secret")).toBe("****");
+    expect(maskPatchText("@@ -1 +1 @@ TOKEN=plain-secret\r")).toBe("****");
+    expect(maskPatchText("--- TOKEN=plain-secret")).toBe("****");
+    expect(maskPatchText("+++ TOKEN=plain-secret")).toBe("****");
+    expect(maskPatchText("Index: TOKEN=plain-secret")).toBe("****");
+  });
+
+  it("keeps a real hunk header and a real file header unchanged", () => {
+    expect(maskPatchText("--- /work/.env\n+++ /work/.env\n@@ -1 +1 @@")).toBe("--- /work/.env\n+++ /work/.env\n@@ -1 +1 @@");
+  });
+});
+
+describe("maskDiffText", () => {
+  it("masks assignment values in pi edit diff lines and keeps numbers and ellipses", () => {
+    const diff = [
+      "-3 export TOKEN=\"old-secret\"",
+      "+3 export TOKEN=\"new-secret\"",
+      " 4 export MODE=dev",
+      "   ...",
+      "+9 plain text",
+      "+10 ",
+    ].join("\n");
+
+    expect(maskDiffText(diff)).toBe([
+      "-3 export TOKEN=****",
+      "+3 export TOKEN=****",
+      " 4 export MODE=****",
+      "   ...",
+      "+9 ****",
+      "+10 ",
+    ].join("\n"));
+  });
+
+  it("never returns the raw value of an unparseable diff line", () => {
+    expect(maskDiffText("+5 TOKEN=\"unterminated-secret")).not.toContain("unterminated-secret");
+  });
 });
 
 describe("maskSecretValues", () => {

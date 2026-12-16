@@ -61,6 +61,7 @@ import {
   getPathBearingToolPath,
   hasProtectedEnvSelector,
   isPathWithinDirectory,
+  commandReadsSecretShell,
   isSensitiveEnvPath,
   isWorkspaceLocalFileOperation,
   resolveReadPathForComparison,
@@ -117,8 +118,10 @@ import {
 } from "./sandbox/backends/srt-backend.js";
 import { summarizeEnvironmentSizes } from "./sandbox/spawn-diagnostics.js";
 import {
+  maskDiffText,
   maskDotenvReadResult,
   maskDotenvText,
+  maskPatchText,
   maskSecretValues,
   parseDotenvValues,
   readDotenvSourceWithinLimit,
@@ -195,6 +198,17 @@ function maskDotenvReadDetails(details: unknown, maskText: (text: string) => str
     ...detailsRecord,
     truncation: { ...truncation, content: maskText(truncation.content) },
   };
+}
+
+/** Mask an edit's `details.diff` and `details.patch`; a non-text field is hidden entirely. */
+function maskEditDetails(details: unknown): unknown {
+  const detailsRecord = toRecord(details);
+  const maskField = (value: unknown, maskText: (text: string) => string) =>
+    typeof value === "string" ? maskText(value) : "****";
+  const masked: Record<string, unknown> = { ...detailsRecord };
+  if (detailsRecord.diff !== undefined) masked.diff = maskField(detailsRecord.diff, maskDiffText);
+  if (detailsRecord.patch !== undefined) masked.patch = maskField(detailsRecord.patch, maskPatchText);
+  return masked;
 }
 
 // ── Config helpers ───────────────────────────────────────────────────────
@@ -896,6 +910,8 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
   );
   const promptWaitTracker = new PromptWaitTracker(pi.events);
   const clipboardTempCleanup = createPiClipboardTempCleanup();
+  // Tool calls whose original command names a secret shell file; their results are fully redacted.
+  const secretShellToolCalls = new Set<string>();
   const pendingSrtWraps = new Map<string, {
     cleanup?: () => void;
     helperPayloadBytes?: number;
@@ -1771,6 +1787,11 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
     activeWorkspaceCwd = ctx.cwd;
     const e = event as { toolCallId?: string; toolName?: string; input?: unknown };
     clipboardTempCleanup.trackValue(e.input);
+    // Read the command before the SRT wrap below rewrites it into a helper invocation.
+    const rawCommand = toRecord(e.input).command;
+    if (e.toolName === "bash" && e.toolCallId && typeof rawCommand === "string" && await commandReadsSecretShell(rawCommand, ctx.cwd).catch(() => true)) {
+      secretShellToolCalls.add(e.toolCallId);
+    }
     let sc: SandboxConfig;
     let policyManager: SandboxPolicyManager;
     try {
@@ -2763,6 +2784,15 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
       }
     }
 
+    if (event.toolName === "edit") {
+      const editPath = getPathBearingToolPath(event.toolName, event.input);
+      if (editPath && (isProtectedCredentialReadPath(editPath, ctx.cwd) || isSensitiveEnvPath(editPath, ctx.cwd))) {
+        return { details: maskEditDetails(event.details) };
+      }
+    }
+
+    // Sourced or catted secret files print plaintext values, so a bash command that names one is fully redacted.
+    if (secretShellToolCalls.delete(event.toolCallId)) return fullyRedactedResult(event.details);
     if (wrapped?.redactOutput) return fullyRedactedResult(event.details);
     // Yolo runs dotenv searches without asking, so their output never reaches the model.
     if (runtime.config.mode === "yolo" && hasProtectedEnvSelector(event.toolName, event.input)) {

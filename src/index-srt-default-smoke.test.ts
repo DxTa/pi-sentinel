@@ -499,6 +499,117 @@ describe("piPermissionSystemExtension SRT default smoke", () => {
     },
   );
 
+  it("masks workspace shell secret file reads like dotenv", async () => {
+    const agentDir = await makeTempDir("pi-permission-agent-");
+    const projectDir = await makeTempDir("pi-permission-project-");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await writeExtensionConfig(agentDir);
+
+    const pi = createFakePi();
+    piPermissionSystemExtension(pi as never);
+    const toolResult = pi.handlers.get("tool_result");
+    const secretsPath = path.join(projectDir, "secrets.sh");
+    const text = "export GITHUB_TOKEN=\"ghp_value\"\nexport MODE=dev";
+    await writeFile(secretsPath, text, "utf8");
+    const result = await toolResult?.({
+      toolCallId: "secrets-sh-read",
+      toolName: "read",
+      input: { path: secretsPath },
+      content: [{ type: "text", text }],
+      isError: false,
+    }, createContext(projectDir));
+
+    expect(result).toEqual({
+      content: [{ type: "text", text: "export GITHUB_TOKEN=****\nexport MODE=****" }],
+    });
+  });
+
+  it("leaves non-shell secrets yaml reads unmasked", async () => {
+    const agentDir = await makeTempDir("pi-permission-agent-");
+    const projectDir = await makeTempDir("pi-permission-project-");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await writeExtensionConfig(agentDir);
+
+    const pi = createFakePi();
+    piPermissionSystemExtension(pi as never);
+    const toolResult = pi.handlers.get("tool_result");
+    const yamlPath = path.join(projectDir, "secrets.yaml");
+    await writeFile(yamlPath, "token: plain-value", "utf8");
+    const result = await toolResult?.({
+      toolCallId: "secrets-yaml-read",
+      toolName: "read",
+      input: { path: yamlPath },
+      content: [{ type: "text", text: "token: plain-value" }],
+      isError: false,
+    }, createContext(projectDir));
+
+    expect(result).toBeUndefined();
+  });
+
+  it("masks edit diff and patch details for dotenv and secret shell targets", async () => {
+    const agentDir = await makeTempDir("pi-permission-agent-");
+    const projectDir = await makeTempDir("pi-permission-project-");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await writeExtensionConfig(agentDir);
+
+    const pi = createFakePi();
+    piPermissionSystemExtension(pi as never);
+    const toolResult = pi.handlers.get("tool_result");
+    const envPath = path.join(projectDir, ".env");
+    const secretsPath = path.join(projectDir, "secrets.sh");
+    const diff = "-1 TOKEN=\"old-value\"\n+1 TOKEN=\"new-value\"";
+    const patch = `--- ${envPath}\n+++ ${envPath}\n@@ -1 +1 @@\n-TOKEN="old-value"\n+TOKEN="new-value"\n`;
+    const content = [{ type: "text", text: "Successfully replaced 1 block(s) in file." }];
+    const maskedDetails = {
+      diff: "-1 TOKEN=****\n+1 TOKEN=****",
+      patch: `--- ${envPath}\n+++ ${envPath}\n@@ -1 +1 @@\n-TOKEN=****\n+TOKEN=****\n`,
+      firstChangedLine: 1,
+    };
+
+    const envResult = await toolResult?.({
+      toolCallId: "env-edit",
+      toolName: "edit",
+      input: { path: envPath },
+      content,
+      details: { diff, patch, firstChangedLine: 1 },
+      isError: false,
+    }, createContext(projectDir));
+    expect(envResult).toEqual({ details: maskedDetails });
+
+    const secretsResult = await toolResult?.({
+      toolCallId: "secrets-sh-edit",
+      toolName: "edit",
+      input: { path: secretsPath },
+      content,
+      details: { diff, patch: patch.replaceAll(envPath, secretsPath), firstChangedLine: 1 },
+      isError: false,
+    }, createContext(projectDir));
+    expect(secretsResult).toEqual({
+      details: { ...maskedDetails, patch: maskedDetails.patch.replaceAll(envPath, secretsPath) },
+    });
+  });
+
+  it("leaves ordinary file edit details unmasked", async () => {
+    const agentDir = await makeTempDir("pi-permission-agent-");
+    const projectDir = await makeTempDir("pi-permission-project-");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await writeExtensionConfig(agentDir);
+
+    const pi = createFakePi();
+    piPermissionSystemExtension(pi as never);
+    const toolResult = pi.handlers.get("tool_result");
+    const result = await toolResult?.({
+      toolCallId: "notes-edit",
+      toolName: "edit",
+      input: { path: path.join(projectDir, "notes.txt") },
+      content: [{ type: "text", text: "Successfully replaced 1 block(s) in notes.txt." }],
+      details: { diff: "+1 TOKEN=plain", patch: "", firstChangedLine: 1 },
+      isError: false,
+    }, createContext(projectDir));
+
+    expect(result).toBeUndefined();
+  });
+
   it("masks dotenv read results but leaves .env.example unchanged", async () => {
     const agentDir = await makeTempDir("pi-permission-agent-");
     const projectDir = await makeTempDir("pi-permission-project-");
@@ -2295,6 +2406,140 @@ describe("piPermissionSystemExtension SRT default smoke", () => {
         context as never,
       )).resolves.toMatchObject({ block: true });
     }
+  });
+
+  it("fully redacts bash output that references a secret shell file", async () => {
+    const agentDir = await makeTempDir("pi-permission-agent-");
+    const projectDir = await makeTempDir("pi-permission-project-");
+    const secretsPath = path.join(projectDir, "secrets.sh");
+    await writeFile(secretsPath, "export PIN=1234\n", "utf8");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await writeExtensionConfig(agentDir, {
+      permission: {
+        "*": "allow",
+        bash: { "*": "allow" },
+        external_directory: { "*": "allow" },
+      },
+      sandbox: {
+        enabled: true,
+        backend: "srt",
+        defaultProfile: "offline-dev",
+        bypassCommands: ["*"],
+        profiles: {
+          "offline-dev": {
+            network: false,
+            env: { allow: [], deny: [] },
+            maskedPaths: ["**/.env", "**/.env.*"],
+          },
+        },
+      },
+    });
+
+    const pi = createFakePi();
+    piPermissionSystemExtension(pi as never);
+    const context = createContext(projectDir);
+    const event = {
+      toolName: "bash",
+      toolCallId: "t-secrets-sh-source",
+      input: { command: `source ${secretsPath} && printf %s "$PIN"` },
+    };
+    await pi.handlers.get("tool_call")?.(event, context as never);
+    const result = await pi.handlers.get("tool_result")?.({
+      toolCallId: event.toolCallId,
+      toolName: "bash",
+      input: event.input,
+      content: [{ type: "text", text: "1234" }],
+      details: {},
+      isError: false,
+    }, context as never);
+
+    expect(result).toMatchObject({ content: [{ type: "text", text: "****" }] });
+  });
+
+  it("redacts a secret-shell read even after SRT rewrites the command", async () => {
+    const agentDir = await makeTempDir("pi-permission-agent-");
+    const projectDir = await makeTempDir("pi-permission-project-");
+    const secretsPath = path.join(projectDir, "secrets.sh");
+    await writeFile(secretsPath, "export PIN=\"1234\"\n", "utf8");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await writeExtensionConfig(agentDir, {
+      permission: {
+        "*": "allow",
+        bash: { "*": "allow" },
+        external_directory: { "*": "allow" },
+      },
+      sandbox: {
+        enabled: true,
+        backend: "srt",
+        defaultProfile: "offline-dev",
+        bypassCommands: ["*"],
+        profiles: {
+          "offline-dev": {
+            network: false,
+            env: { allow: [], deny: [] },
+            maskedPaths: ["**/.env", "**/.env.*"],
+          },
+        },
+      },
+    });
+
+    const pi = createFakePi();
+    piPermissionSystemExtension(pi as never);
+    const context = createContext(projectDir);
+    const event = {
+      toolName: "bash",
+      toolCallId: "t-secrets-sh-wrapped",
+      input: { command: `cat ${secretsPath}` },
+    };
+    await pi.handlers.get("tool_call")?.(event, context as never);
+
+    const result = await pi.handlers.get("tool_result")?.({
+      toolCallId: event.toolCallId,
+      toolName: "bash",
+      input: event.input,
+      content: [{ type: "text", text: "export PIN=\"1234\"" }],
+      details: {},
+      isError: false,
+    }, context as never);
+
+    expect(result).toMatchObject({ content: [{ type: "text", text: "****" }] });
+  });
+
+  it("redacts output of a script that sources a secret shell file", async () => {
+    const agentDir = await makeTempDir("pi-permission-agent-");
+    const projectDir = await makeTempDir("pi-permission-project-");
+    await writeFile(path.join(projectDir, "secrets.sh"), "export TOKEN=plain-secret\n", "utf8");
+    const loaderPath = path.join(projectDir, "loader.sh");
+    await writeFile(loaderPath, ". \"$(dirname \"$0\")/secrets.sh\"\nprintf '%s\\n' \"$TOKEN\"\n", "utf8");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    await writeExtensionConfig(agentDir, {
+      permission: {
+        "*": "allow",
+        bash: { "*": "allow" },
+        external_directory: { "*": "allow" },
+      },
+    });
+
+    const pi = createFakePi();
+    piPermissionSystemExtension(pi as never);
+    const context = createContext(projectDir);
+    const event = {
+      toolName: "bash",
+      toolCallId: "t-loader-script",
+      input: { command: `bash ${loaderPath}` },
+    };
+    await pi.handlers.get("tool_call")?.(event, context as never);
+
+    const result = await pi.handlers.get("tool_result")?.({
+      toolCallId: event.toolCallId,
+      toolName: "bash",
+      input: event.input,
+      content: [{ type: "text", text: "plain-secret" }],
+      details: {},
+      isError: false,
+    }, context as never);
+
+    expect(result).toMatchObject({ content: [{ type: "text", text: "****" }] });
   });
 
   it("auto-allows workspace dotenv consumers with SRT write denies", async () => {
