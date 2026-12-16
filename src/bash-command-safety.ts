@@ -11,7 +11,7 @@ const READ_ONLY_COMMANDS = new Set([
 const QUOTE_CHARS = new RegExp("['\"]", "g");
 /** Per-command options that write files or run other programs. */
 const FORBIDDEN_ARGS: Record<string, RegExp> = {
-  find: /^(?:-L|-H|-follow|-(?:exec(?:dir)?|ok(?:dir)?|delete|fprint0?|fprintf|fls))$/,
+  find: /^(?:-L|-H|-follow|-(?:exec(?:dir)?|ok(?:dir)?|delete|fprint0?|fprintf|fls)|-[a-z]*newer[a-z]*)$/,
   sort: /^(?:-o|--output(?:=|$)|--compress-program(?:=|$))/,
   diff: /^--output(?:=|$)/,
   rg: /^--(?:pre|hostname-bin)(?:=|$)/,
@@ -29,6 +29,8 @@ export function isReadOnlyBashCommand(command: string): boolean {
   const args = quotedArgs.map((arg) => arg.replace(QUOTE_CHARS, ""));
   if (!READ_ONLY_COMMANDS.has(name ?? "")) return false;
   if (name !== "find" && ["*", "?", "["].some((char) => scan.masked.includes(char))) return false;
+  // `uniq INPUT OUTPUT` writes OUTPUT, so a second file operand is a write.
+  if (name === "uniq" && args.filter((arg) => !arg.startsWith("-")).length > 1) return false;
   return !args.some((arg) => FORBIDDEN_ARGS[name!]?.test(arg));
 }
 

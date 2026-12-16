@@ -489,6 +489,7 @@ export class PermissionPrompter implements PermissionPrompterApi {
         operation,
         toolName: details.toolName ?? "unknown",
         hardRuleHit: details.autoModeHardRuleHit ?? true,
+        ...(details.requestDigest ? { requestDigest: details.requestDigest } : {}),
         sandboxed: details.autoModeSandboxed === true,
         ...(details.autoModeWorkspaceRelativePath
           ? { workspaceRelativePath: details.autoModeWorkspaceRelativePath }

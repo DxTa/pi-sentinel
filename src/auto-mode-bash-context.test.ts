@@ -161,7 +161,7 @@ b"`;
 
   it("marks unreadable commands opaque and gives them no units when they cannot be split", () => {
     expect(buildAutoModeBashContext('ls && eval "$x"', [], workspace)).toMatchObject({ units: ["ls", 'eval "$x"'], opaque: true });
-    expect(buildAutoModeBashContext('echo "$(id)"', [], workspace)).toMatchObject({ units: [], opaque: true });
+    expect(buildAutoModeBashContext('echo "`id`"', [], workspace)).toMatchObject({ units: [], opaque: true });
   });
 
   describe("system bin paths", () => {
@@ -224,6 +224,12 @@ describe("bash context hardening", () => {
     for (const command of ["'cd' ..; echo \"$(id)\"", "\\cd ..; echo \"$(id)\""]) {
       expect(buildAutoModeBashContext(command, [], workspace).workspaceLocal, command).toBe(false);
     }
+  });
+
+  it("keeps /tmp scratch commands out of the hard-rule set", () => {
+    expect(buildAutoModeBashContext("cat /tmp/x.txt", ["/tmp/x.txt"], workspace).hardRuleHit).toBe(false);
+    expect(buildAutoModeBashContext("echo hi > /tmp/o.txt", ["/tmp/o.txt"], workspace).hardRuleHit).toBe(false);
+    expect(buildAutoModeBashContext("cat /private/etc/hosts", ["/private/etc/hosts"], workspace).hardRuleHit).toBe(true);
   });
 
   it("marks writes to credential folders and shell startup files as hard rules", () => {

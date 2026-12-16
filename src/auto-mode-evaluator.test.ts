@@ -504,7 +504,7 @@ describe("AutoModeEvaluator", () => {
     });
 
     it.each([
-      ["too_many_units", Array.from({ length: 9 }, (_, i) => `echo ${i}`)],
+      ["too_many_units", Array.from({ length: 9 }, (_, i) => `rm file${i}`)],
       ["unit_too_long", ["echo " + "x".repeat(200)]],
       ["unit_too_long", ["echo " + "é".repeat(100)]],
     ])("prompts with %s without contacting the worker", async (reason, units) => {
@@ -513,6 +513,39 @@ describe("AutoModeEvaluator", () => {
 
       await expect(evaluator.evaluate({ ...execRequest, units })).resolves.toMatchObject({ action: "prompt", reason, attempted: false });
       expect(evaluate).not.toHaveBeenCalled();
+    });
+
+    it("classifies a long loop whose extra units are plumbing or repeats instead of capping it", async () => {
+      const evaluate = classify(() => 0.1);
+      const evaluator = new AutoModeEvaluator({ client: { evaluate }, random: () => 0.99 });
+      const units = [
+        ...Array.from({ length: 8 }, (_, i) => `rm file${i}`),
+        ...Array.from({ length: 15 }, (_, i) => (i % 3 === 0 ? `echo ${i}` : i % 3 === 1 ? "cd src" : "rm file0")),
+      ];
+
+      const decision = await evaluator.evaluate({ ...execRequest, units });
+
+      expect(decision).not.toMatchObject({ reason: "too_many_units" });
+      expect(evaluate).toHaveBeenCalled();
+    });
+
+    it("records a real-command digest on each skipped row so repeats can be counted", async () => {
+      const records: Array<{ requestSha256?: string; reason?: string }> = [];
+      const evaluator = new AutoModeEvaluator({
+        client: { evaluate: vi.fn() },
+        random: () => 0.99,
+        writeCalibrationLog: (record) => {
+          records.push(record);
+        },
+      });
+
+      for (const requestDigest of ["digest-a", "digest-b"]) {
+        await evaluator.evaluate({ ...execRequest, candidate: false, eligible: false, skipReason: "not_eligible", requestDigest });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(records.map((record) => record.requestSha256)).toEqual(["digest-a", "digest-b"]);
+      expect(records.map((record) => record.reason)).toEqual(["not_eligible", "not_eligible"]);
     });
 
     it("prompts instead of throwing when several inputs return malformed heads", async () => {

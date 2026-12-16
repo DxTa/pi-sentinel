@@ -59,6 +59,8 @@ export interface AutoModeEvaluationRequest {
   /** Decision-store scope (hashed workspace) and coarse pattern key. */
   scope?: string;
   patternKey?: string;
+  /* SHA-256 of the full tool input: names the real command without its text. */
+  requestDigest?: string;
   skipReason?: EvaluationSkipReason;
 }
 
@@ -79,6 +81,8 @@ export interface AutoModeCalibrationRecord {
   operation: string;
   textLength: number;
   textSha256: string;
+  /* Digest of the real request, present for skipped and capped rows that carry no model text. */
+  requestSha256?: string;
   truncated: boolean;
   heads: AutoModeHeads | null;
   decision: "allow" | "prompt";
@@ -149,9 +153,14 @@ function isPlumbingUnit(command: string): boolean {
   return PLUMBING_UNIT.test(command) && !UNSAFE_SUBSTITUTION.test(command);
 }
 
+/* Distinct commands that are not plumbing: the units the cap counts and the classifier reads. */
+function countedUnits(units: string[]): string[] {
+  return [...new Set(units.filter((unit) => !isPlumbingUnit(unit)))];
+}
+
 function unitCapReason(units: string[] | undefined): "too_many_units" | "unit_too_long" | undefined {
   if (!units) return undefined;
-  if (units.length > MAX_UNITS) return "too_many_units";
+  if (countedUnits(units).length > MAX_UNITS) return "too_many_units";
   return units.some((unit) => Buffer.byteLength(unit) > MAX_UNIT_BYTES) ? "unit_too_long" : undefined;
 }
 
@@ -342,8 +351,7 @@ export class AutoModeEvaluator {
    */
   private classificationTexts(request: AutoModeEvaluationRequest, inputText: string): string[] {
     if (!request.units?.length) return [inputText];
-    const units = request.units
-      .filter((command) => !isPlumbingUnit(command))
+    const units = countedUnits(request.units)
       .map((command) => buildAutoModeText({
         toolName: request.toolName,
         operation: request.operation,
@@ -523,6 +531,7 @@ export class AutoModeEvaluator {
       operation: request.operation,
       textLength: inputText.length,
       textSha256: createHash("sha256").update(inputText).digest("hex"),
+      ...(request.requestDigest ? { requestSha256: request.requestDigest } : {}),
       truncated: details.truncated ?? request.truncated ?? false,
       heads: details.heads ?? null,
       decision: decision.action,

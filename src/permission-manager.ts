@@ -319,11 +319,11 @@ function evaluateBashCommand(
   fullRules: Ruleset,
 ): ReturnType<typeof evaluateFirst> {
   const command = values[0] ?? "";
-  const inner = bashInnerCommands(command);
+  const inner = bashInnerCommands(command, { readSubstitutions: true });
   const needsAsk = (result: BashRuleResult) =>
     result.rule.action === "allow" ? { rule: evaluate("bash", result.value, [], "ask"), value: result.value } : result;
   if (inner === null) return needsAsk(evaluateFirst("bash", values, composedRules));
-  const segments = splitBashSegments(command) ?? [];
+  const segments = splitBashSegments(command, { readSubstitutions: true }) ?? [];
   if (segments.length > 1) {
     const whole = evaluateFirst("bash", values, composedRules);
     if (whole.rule.action === "deny") return whole;

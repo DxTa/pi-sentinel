@@ -38,6 +38,47 @@ import {
   writeJsonFileAtomic,
 } from "./io";
 
+interface PendingResponseWrite {
+  label: string;
+  requestPath: string;
+  responsePath: string;
+  response: ForwardedPermissionResponse;
+}
+
+// Decisions whose response write failed. Keyed by request file and id so a retry never answers another request.
+const pendingResponseWrites = new Map<string, PendingResponseWrite>();
+
+function pendingResponseKey(requestPath: string, requestId: string): string {
+  return `${requestPath}\0${requestId}`;
+}
+
+function sweepPendingResponseWrites(): void {
+  for (const [key, pending] of pendingResponseWrites) {
+    if (!existsSync(pending.requestPath)) {
+      pendingResponseWrites.delete(key);
+    }
+  }
+}
+
+function flushPendingResponseWrite(
+  logger: ForwardedPermissionLogger | null,
+  key: string,
+  pending: PendingResponseWrite,
+): void {
+  try {
+    writeJsonFileAtomic(logger, pending.responsePath, pending.response);
+  } catch (error) {
+    logPermissionForwardingError(
+      logger,
+      `Failed to write ${pending.label} forwarded permission response '${pending.responsePath}', will retry`,
+      error,
+    );
+    return;
+  }
+  pendingResponseWrites.delete(key);
+  safeDeleteFile(logger, pending.requestPath, `${pending.label} forwarded permission request`);
+}
+
 /**
  * Extract the PID from a forwarded permission request ID.
  * Request IDs follow the format: `${Date.now()}-${randomString}-${process.pid}`
@@ -308,6 +349,7 @@ export async function processForwardedPermissionRequests(
   }
 
   const requestFiles = listRequestFiles(deps.logger, location.requestsDir);
+  sweepPendingResponseWrites();
   if (requestFiles.length === 0) {
     return;
   }
@@ -362,6 +404,13 @@ export async function processForwardedPermissionRequests(
       continue;
     }
 
+    const pendingKey = pendingResponseKey(requestPath, request.id);
+    const pendingWrite = pendingResponseWrites.get(pendingKey);
+    if (pendingWrite) {
+      flushPendingResponseWrite(deps.logger, pendingKey, pendingWrite);
+      continue;
+    }
+
     const forwardedPermissionLogDetails = {
       requestId: request.id,
       source: location.label,
@@ -413,6 +462,14 @@ export async function processForwardedPermissionRequests(
       }
     }
 
+    if (!existsSync(requestPath)) {
+      logPermissionForwardingWarning(
+        deps.logger,
+        `Dropping decision for forwarded permission request '${request.id}' because the requester withdrew it`,
+      );
+      continue;
+    }
+
     const responsePath = join(location.responsesDir, `${request.id}.json`);
     deps.writeReviewLog(
       decision.approved
@@ -439,22 +496,29 @@ export async function processForwardedPermissionRequests(
         denialReasonPresent: Boolean(decision.denialReason),
       },
     );
+    const response = {
+      approved: decision.approved,
+      state: decision.state,
+      denialReason: decision.denialReason,
+      ...(decision.humanDecided ? { humanDecided: true as const } : {}),
+      ...(decision.anyArgs ? { anyArgs: true as const } : {}),
+      responderSessionId: currentSessionId,
+      respondedAt: Date.now(),
+    } satisfies ForwardedPermissionResponse;
     try {
-      writeJsonFileAtomic(deps.logger, responsePath, {
-        approved: decision.approved,
-        state: decision.state,
-        denialReason: decision.denialReason,
-        ...(decision.humanDecided ? { humanDecided: true as const } : {}),
-        ...(decision.anyArgs ? { anyArgs: true as const } : {}),
-        responderSessionId: currentSessionId,
-        respondedAt: Date.now(),
-      } satisfies ForwardedPermissionResponse);
+      writeJsonFileAtomic(deps.logger, responsePath, response);
     } catch (error) {
       logPermissionForwardingError(
         deps.logger,
         `Failed to write ${location.label} forwarded permission response '${responsePath}'`,
         error,
       );
+      pendingResponseWrites.set(pendingResponseKey(requestPath, request.id), {
+        label: location.label,
+        requestPath,
+        responsePath,
+        response,
+      });
       continue;
     }
 

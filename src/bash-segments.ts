@@ -58,12 +58,161 @@ export function scanQuotes(command: string): QuoteScan | null {
   return { masked, expands, substitutes: substitutes || UNQUOTED_SUBSTITUTION.test(masked) };
 }
 
+export interface BashReadOptions {
+  /* Read plain `$(...)` bodies as commands too (auto-mode review). Other substitution forms stay unreadable. */
+  readSubstitutions?: boolean;
+}
+
+const MAX_SUBSTITUTION_DEPTH = 2;
+const SUBSTITUTION_PLACEHOLDER = "$SUBST";
+const READABLE_CONTROL = /[;&|(){}\n]/;
+const LOWERCASE_ASSIGNMENT_PREFIX = /^[a-z_][a-z0-9_]*=$/;
+const UPPERCASE_ASSIGNMENT_PREFIX = /^[A-Z_][A-Z0-9_]*=$/;
+
+/* Index of the `)` closing the `(` at `open`, skipping quotes and nested `$(...)`. -1 when unbalanced or unreadable. */
+function closingParenIndex(command: string, open: number): number {
+  let depth = 0;
+  for (let i = open + 1; i < command.length; i++) {
+    const char = command[i]!;
+    if (char === "\\") i++;
+    else if (char === "`" || char === "#") return -1;
+    else if (char === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end < 0) return -1;
+      i = end;
+    } else if (char === '"') {
+      const end = closingQuoteIndex(command, i);
+      if (end < 0) return -1;
+      i = end;
+    } else if (char === "(") depth++;
+    else if (char === ")") {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+function closingQuoteIndex(command: string, open: number): number {
+  for (let i = open + 1; i < command.length; i++) {
+    const char = command[i]!;
+    if (char === "\\") i++;
+    else if (char === '"') return i;
+    else if (char === "$" && command[i + 1] === "(") {
+      const end = closingParenIndex(command, i + 1);
+      if (end < 0) return -1;
+      i = end;
+    }
+  }
+  return -1;
+}
+
+/* A substitution may stand as an argument or as a value of a lowercase assignment; never as a command name or redirect target. */
+function substitutionSlotIsReadable(out: string, word: string, wordIsFirst: boolean, commandStart: boolean): boolean {
+  if (/[<>]\s*$/.test(out)) return false;
+  if (word === "") return !commandStart;
+  if (wordIsFirst) return LOWERCASE_ASSIGNMENT_PREFIX.test(word);
+  return !UPPERCASE_ASSIGNMENT_PREFIX.test(word);
+}
+
+interface ReadableSubstitutions {
+  /* The command with each plain substitution replaced by SUBSTITUTION_PLACEHOLDER. */
+  command: string;
+  /* The substitution bodies, each read as command text of its own. */
+  bodies: string[];
+}
+
+/* Null for substitutions that cannot be read: a command name, redirect target, uppercase assignment, or too deep. */
+function replaceSubstitutions(command: string, depth: number): ReadableSubstitutions | null {
+  const bodies: string[] = [];
+  let out = "";
+  let inDouble = false;
+  let commandStart = true;
+  let word = "";
+  let wordIsFirst = false;
+  const enterWord = () => {
+    if (word === "") {
+      wordIsFirst = commandStart;
+      commandStart = false;
+    }
+  };
+
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i]!;
+    if (char === "$" && command[i + 1] === "(") {
+      const end = closingParenIndex(command, i + 1);
+      if (depth >= MAX_SUBSTITUTION_DEPTH || end < 0) return null;
+      if (!inDouble) {
+        if (!substitutionSlotIsReadable(out, word, wordIsFirst, commandStart)) return null;
+        enterWord();
+        word += SUBSTITUTION_PLACEHOLDER;
+      }
+      bodies.push(command.slice(i + 2, end));
+      out += SUBSTITUTION_PLACEHOLDER;
+      i = end;
+    } else if (inDouble) {
+      if (char === "\\") {
+        out += command.slice(i, i + 2);
+        i++;
+      } else {
+        if (char === '"') inDouble = false;
+        out += char;
+      }
+    } else if (char === "\\") {
+      return null;
+    } else if (char === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end < 0) return null;
+      enterWord();
+      word += "_";
+      out += command.slice(i, end + 1);
+      i = end;
+    } else if (char === '"') {
+      enterWord();
+      word += "_";
+      inDouble = true;
+      out += char;
+    } else if (char === " " || char === "\t") {
+      word = "";
+      out += char;
+    } else if (READABLE_CONTROL.test(char)) {
+      word = "";
+      commandStart = true;
+      out += char;
+    } else {
+      enterWord();
+      word += char;
+      out += char;
+    }
+  }
+  return { command: out, bodies };
+}
+
 /*
  * Split a Bash command into simple segments on unquoted control operators
  * (&&, ||, ;, |, newline). Null for command/process substitution or unbalanced
- * quotes, whose inner commands cannot be matched by prefix rules.
+ * quotes, whose inner commands cannot be matched by prefix rules. With
+ * `readSubstitutions`, plain `$(...)` bodies are read as extra segments.
  */
-export function splitBashSegments(command: string): string[] | null {
+export function splitBashSegments(command: string, options: BashReadOptions = {}): string[] | null {
+  return splitSegments(command, options.readSubstitutions === true ? 0 : null);
+}
+
+function splitSegments(command: string, depth: number | null): string[] | null {
+  const readable = depth === null ? { command, bodies: [] as string[] } : replaceSubstitutions(command, depth);
+  if (!readable) return null;
+  const segments = splitControlOperators(readable.command);
+  if (!segments) return null;
+  const bodySegments: string[] = [];
+  for (const body of readable.bodies) {
+    const inner = splitSegments(body, (depth ?? 0) + 1);
+    if (!inner) return null;
+    bodySegments.push(...inner);
+  }
+  return [...segments, ...bodySegments];
+}
+
+function splitControlOperators(command: string): string[] | null {
   const scan = scanQuotes(command);
   if (!scan || scan.substitutes || /(^|[^&<>|])&(?![&>])/.test(scan.masked)) return null;
   const segments: string[] = [];
@@ -351,8 +500,8 @@ function collectSegment(segment: string, result: InnerCommands, depth = 0): void
  * transparent wrappers are removed so rules and approvals see the inner command.
  * Null where splitBashSegments is null.
  */
-export function bashInnerCommands(command: string): InnerCommands | null {
-  const segments = splitBashSegments(command);
+export function bashInnerCommands(command: string, options: BashReadOptions = {}): InnerCommands | null {
+  const segments = splitBashSegments(command, options);
   if (!segments) return null;
   const result: InnerCommands = { commands: [], opaque: false, elevated: false, scoped: false };
   for (const segment of segments) collectSegment(segment, result);

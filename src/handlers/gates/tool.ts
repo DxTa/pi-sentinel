@@ -44,7 +44,7 @@ function deriveSuggestionValue(
 ): string {
   if (tcc.toolName === "bash") {
     const command = check.command ?? "";
-    const inner = bashInnerCommands(command);
+    const inner = bashInnerCommands(command, { readSubstitutions: true });
     return inner?.commands.length === 1 ? inner.commands[0]! : command;
   }
   if (tcc.toolName === "mcp") return check.target ?? "mcp";
@@ -62,7 +62,7 @@ function sessionApprovalFor(
   suggestion: { surface: string; pattern: string },
 ): { surface: string; pattern: string } | { surface: string; patterns: string[] } {
   if (tcc.toolName !== "bash") return { surface: suggestion.surface, pattern: suggestion.pattern };
-  const inner = bashInnerCommands(check.command ?? "");
+  const inner = bashInnerCommands(check.command ?? "", { readSubstitutions: true });
   if (!inner || inner.opaque || inner.elevated) return { surface: "bash", patterns: [] };
   const patterns = [...new Set(inner.commands.map((command) => suggestSessionPattern("bash", command).pattern))];
   return patterns.length === 1 ? { surface: "bash", pattern: patterns[0]! } : { surface: "bash", patterns };
@@ -189,7 +189,7 @@ export function describeToolGate(
           })
         : undefined)
     : undefined;
-  const autoModeInner = autoModeOperation === "exec" ? bashInnerCommands(autoModeCommand ?? "") : null;
+  const autoModeInner = autoModeOperation === "exec" ? bashInnerCommands(autoModeCommand ?? "", { readSubstitutions: true }) : null;
   const forcePromptInYolo =
     (freshApproval && tcc.mode === "auto") || (tcc.mode !== "yolo" && hasProtectedEnvSelector(tcc.toolName, tcc.input));
   // A local path was already resolved canonically inside the workspace. Elsewhere check every spelling,

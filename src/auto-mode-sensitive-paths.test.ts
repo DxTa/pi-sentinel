@@ -38,11 +38,8 @@ describe("isSensitivePath", () => {
     expect(isSensitivePath(p, HOME)).toBe(false);
   });
 
-  it("canonicalizes system-root aliases before matching", () => {
-    const canonicalTmp = canonicalPath("/tmp");
-    expect(isSensitivePath("/tmp/auto-mode-nonexistent", HOME)).toBe(
-      canonicalTmp === "/private/tmp" || canonicalTmp.startsWith("/private/tmp/"),
-    );
+  it("treats /tmp aliases as scratch space, not as a system root", () => {
+    expect(isSensitivePath("/tmp/auto-mode-nonexistent", HOME)).toBe(false);
   });
 
   it("keeps protected lexical paths sensitive when a symlink resolves outside", () => {
@@ -66,6 +63,36 @@ describe("isSensitivePath", () => {
 
   it("resolves traversal before matching", () => {
     expect(isSensitivePath("/Users/alice/dev/../../../etc/passwd", HOME)).toBe(true);
+  });
+});
+
+describe("isSensitivePath scratch space", () => {
+  const home = "/Users/example";
+
+  it("keeps files in /tmp and /private/tmp ordinary", () => {
+    expect(isSensitivePath("/tmp/notes.txt", home)).toBe(false);
+    expect(isSensitivePath("/private/tmp/notes.txt", home)).toBe(false);
+  });
+
+  it("keeps system roots spelled under /private sensitive", () => {
+    expect(isSensitivePath("/private/etc/hosts", home)).toBe(true);
+  });
+
+  it("keeps a scratch symlink that resolves to a protected root sensitive", () => {
+    canonicalOverrides.set("/tmp/link-to-passwd", canonicalPath("/etc/passwd"));
+    try {
+      expect(isSensitivePath("/tmp/link-to-passwd", home)).toBe(true);
+    } finally {
+      canonicalOverrides.delete("/tmp/link-to-passwd");
+    }
+  });
+  it("does not exempt a scratch path that climbs out with .. (the kernel resolves symlinks first)", () => {
+    canonicalOverrides.set("/tmp/alias/../passwd", "/private/tmp/passwd");
+    try {
+      expect(isSensitivePath("/tmp/alias/../passwd", home)).toBe(true);
+    } finally {
+      canonicalOverrides.delete("/tmp/alias/../passwd");
+    }
   });
 });
 

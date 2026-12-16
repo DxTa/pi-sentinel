@@ -43,6 +43,7 @@ describe("isReadOnlyBashChain", () => {
     "git status && git diff --stat",
     "cat .env | sed 's/=/: /'",
     "wc -l src/index.ts 2>&1",
+    "cd src && uniq -c index.ts",
     'cd src && grep -rn -E "gpt-6-sol|sonnet-5" . | grep -v "sonnet-5\\.5" | head -50; echo; grep -rln -E "gpt-6-sol|sonnet-5([^.]|$)" . | wc -l',
   ])("accepts read-only chain %s", (command) => expect(isReadOnlyBashChain(command, cwd)).toBe(true));
   it.each([
@@ -52,6 +53,8 @@ describe("isReadOnlyBashChain", () => {
     "cd ~ && ls",
     "cd src && rm -rf x",
     "cd src && ls > out",
+    "cd src && uniq index.ts out.txt",
+    "cd src && find . -newer index.ts",
     "cd src && cat $(echo x)",
     "sed -i s,a,b, index.ts",
     "sed -n 1w out index.ts",

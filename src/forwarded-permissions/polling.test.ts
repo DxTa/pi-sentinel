@@ -1,5 +1,15 @@
-import { readForwardedPermissionResponse } from "./io";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cleanupPermissionForwardingLocationIfEmpty,
+  readForwardedPermissionResponse,
+} from "./io";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -398,5 +408,144 @@ describe("readForwardedPermissionResponse", () => {
       .toMatchObject({ anyArgs: true });
     expect(readForwardedPermissionResponse(null, write("spoof-any.json", { anyArgs: "yes" })))
       .not.toHaveProperty("anyArgs");
+  });
+});
+
+describe("forwarded permission response delivery", () => {
+  function setUpPendingRequest() {
+    const forwardingDir = mkdtempSync(join(tmpdir(), "forwarded-permission-"));
+    const location = createPermissionForwardingLocation(forwardingDir, "parent-session");
+    mkdirSync(location.requestsDir, { recursive: true });
+    mkdirSync(location.responsesDir, { recursive: true });
+
+    const request: ForwardedPermissionRequest = {
+      id: `${Date.now()}-subagent-${process.pid}`,
+      createdAt: Date.now(),
+      requesterSessionId: "child-session",
+      targetSessionId: "parent-session",
+      requesterAgentName: "worker",
+      message: "Need permission",
+    };
+    const requestPath = join(location.requestsDir, `${request.id}.json`);
+    writeFileSync(requestPath, JSON.stringify(request), "utf-8");
+
+    return {
+      forwardingDir,
+      location,
+      requestPath,
+      responsePath: join(location.responsesDir, `${request.id}.json`),
+    };
+  }
+
+  function responderDeps(
+    forwardingDir: string,
+    requestPermissionDecisionFromUi: () => Promise<{
+      approved: boolean;
+      state: "approved_for_session";
+    }>,
+  ) {
+    return {
+      forwardingDir,
+      subagentSessionsDir: "/tmp/subagents",
+      logger: {
+        writeReviewLog() {
+          return undefined;
+        },
+        writeDebugLog() {
+          return undefined;
+        },
+      },
+      promptWaitTracker: new PromptWaitTracker({ emit() {} }),
+      writeReviewLog() {
+        return undefined;
+      },
+      requestPermissionDecisionFromUi,
+      shouldAutoApprove: () => false,
+    };
+  }
+
+  const parentCtx = {
+    hasUI: true,
+    ui: { setStatus() {} },
+    sessionManager: {
+      getSessionId() {
+        return "parent-session";
+      },
+    },
+  } as never;
+
+  const approve = async () => ({
+    approved: true,
+    state: "approved_for_session" as const,
+  });
+
+  it("writes the response when the responses directory vanished during the prompt", async () => {
+    const { forwardingDir, location, responsePath } = setUpPendingRequest();
+    const requestPermissionDecisionFromUi = vi.fn(async () => {
+      rmSync(location.responsesDir, { recursive: true, force: true });
+      return approve();
+    });
+
+    await processForwardedPermissionRequests(
+      parentCtx,
+      responderDeps(forwardingDir, requestPermissionDecisionFromUi),
+    );
+
+    expect(requestPermissionDecisionFromUi).toHaveBeenCalledOnce();
+    expect(JSON.parse(readFileSync(responsePath, "utf-8"))).toMatchObject({
+      approved: true,
+      state: "approved_for_session",
+    });
+  });
+
+  it("retries a failed response write without prompting the human again", async () => {
+    const { forwardingDir, location, requestPath, responsePath } = setUpPendingRequest();
+    const requestPermissionDecisionFromUi = vi.fn(async () => {
+      // A file where the responses directory should be makes this tick's write fail.
+      rmSync(location.responsesDir, { recursive: true, force: true });
+      writeFileSync(location.responsesDir, "blocked", "utf-8");
+      return approve();
+    });
+    const deps = responderDeps(forwardingDir, requestPermissionDecisionFromUi);
+
+    await processForwardedPermissionRequests(parentCtx, deps);
+    expect(existsSync(requestPath)).toBe(true);
+
+    rmSync(location.responsesDir, { force: true });
+    await processForwardedPermissionRequests(parentCtx, deps);
+
+    expect(requestPermissionDecisionFromUi).toHaveBeenCalledOnce();
+    expect(JSON.parse(readFileSync(responsePath, "utf-8"))).toMatchObject({
+      approved: true,
+    });
+    expect(existsSync(requestPath)).toBe(false);
+  });
+
+  it("drops the decision when the requester withdrew its request during the prompt", async () => {
+    const { forwardingDir, requestPath, responsePath } = setUpPendingRequest();
+    const requestPermissionDecisionFromUi = vi.fn(async () => {
+      rmSync(requestPath, { force: true });
+      return approve();
+    });
+
+    await processForwardedPermissionRequests(
+      parentCtx,
+      responderDeps(forwardingDir, requestPermissionDecisionFromUi),
+    );
+
+    expect(existsSync(responsePath)).toBe(false);
+  });
+
+  it("keeps the responses directory while a request is still pending", () => {
+    const { location } = setUpPendingRequest();
+    writeFileSync(
+      join(location.requestsDir, "pending-other.json"),
+      "{}",
+      "utf-8",
+    );
+
+    cleanupPermissionForwardingLocationIfEmpty(null, location);
+
+    expect(existsSync(location.responsesDir)).toBe(true);
   });
 });

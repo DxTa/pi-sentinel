@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { REAL_HOST_BASH_COMMANDS } from "./fixtures/real-bash-commands";
 import { describeToolGate } from "./tool";
 import { buildAutoModeText } from "../../auto-mode-client";
 import type { ToolCallContext } from "./types";
@@ -104,6 +105,12 @@ describe("describeToolGate bash approvals use inner commands", () => {
     expect(descriptor.promptDetails.sessionLabel).not.toContain('"for *"');
   });
 
+  it("stores one pattern per unit of a substitution, so a later variant matches the same rules", () => {
+    const approval = gate('cd /work/project; f=$(find . -name "*.jsonl" -size +200k | head -1); jq -r .type "$f" | sort | uniq -c').sessionApproval as { patterns: string[] };
+
+    expect([...approval.patterns].sort()).toEqual(["cd *", "find *", "head *", "jq *", "sort", "uniq *"]);
+  });
+
   it("stores each distinct inner command of a wrapped chain", () => {
     expect(gate("cd src && bash -c 'pytest -q && rm -rf build'").sessionApproval).toEqual({
       surface: "bash",
@@ -111,7 +118,7 @@ describe("describeToolGate bash approvals use inner commands", () => {
     });
   });
 
-  it.each(['eval "$x"', "python3 -c 'import os'", "ls && bash", "sudo rm -rf build", "find . -exec rm {} \\;", 'echo "$(id)"'])(
+  it.each(['eval "$x"', "python3 -c 'import os'", "ls && bash", "sudo rm -rf build", "find . -exec rm {} \\;", 'echo `id`'])(
     "stores nothing for %j and says so",
     (command) => {
       const descriptor = gate(command);
@@ -167,7 +174,7 @@ describe("describeToolGate auto eligibility", () => {
       });
   });
 
-  it("marks workspace-local host Bash eligible unless it uses command substitution", () => {
+  it("marks workspace-local host Bash eligible unless it uses backtick substitution", () => {
     const workspace = process.cwd();
     const bash = (command: string) => describeToolGate(
       { ...context("bash", { command }), cwd: workspace, sandboxed: false, autoModeWorkspaceLocal: true, autoModeCommand: command, autoModeHardRuleHit: false },
@@ -175,7 +182,8 @@ describe("describeToolGate auto eligibility", () => {
     ).promptDetails;
 
     expect(bash("cd src && grep -n \"a\\|b\" index.ts")).toMatchObject({ autoModeEligible: true, autoModeSandboxed: false });
-    expect(bash("cat $(echo x)")).toMatchObject({ autoModeEligible: false });
+    expect(bash("cat $(echo x)")).toMatchObject({ autoModeEligible: true });
+    expect(bash("cat `echo x`")).toMatchObject({ autoModeEligible: false });
   });
 
   it("derives the dialog identity from the full tool input", () => {
@@ -339,6 +347,22 @@ describe("describeToolGate auto write/edit candidates", () => {
   });
 });
 
+
+describe("describeToolGate host Bash over the real command corpus", () => {
+  const workspace = process.cwd();
+
+  it.each(REAL_HOST_BASH_COMMANDS.map((command, index): [number, string] => [index, command]))(
+    "keeps real host Bash command %i eligible for the model",
+    (_index, command) => {
+      const details = describeToolGate(
+        { ...context("bash", { command }), cwd: workspace, sandboxed: false, autoModeWorkspaceLocal: true, autoModeCommand: command, autoModeHardRuleHit: false },
+        check("bash"),
+      ).promptDetails;
+
+      expect(details).toMatchObject({ autoModeEligible: true });
+    },
+  );
+});
 
 describe("describeToolGate auto Bash eligibility", () => {
   it("passes redacted command text only for a sandboxed workspace-local ask", () => {

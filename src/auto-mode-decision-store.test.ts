@@ -105,11 +105,12 @@ describe("patternKeyFor", () => {
     [{ toolName: "bash", command: "for f in a b; do rm $f; done" }, "bash:rm *"],
     [{ toolName: "bash", command: "bash -c 'cd x && pytest -q'" }, "bash:cd *|pytest *"],
     [{ toolName: "bash", command: "FOO=1" }, "bash:*"],
+     [{ toolName: "bash", command: 'echo "$(id)"' }, "bash:echo *|id"],
   ])("derives a coarse key for %j", (input, expected) => {
     expect(patternKeyFor(input)).toBe(expected);
   });
 
-  it.each(['eval "$x"', "ls && python3 -c 'print(1)'", 'echo "$(id)"', "cat a | sh"])(
+  it.each(['eval "$x"', "ls && python3 -c 'print(1)'", 'echo "`id`"', "cat a | sh"])(
     "gives unreadable Bash %j no key, so history can never convert it",
     (command) => {
       expect(patternKeyFor({ toolName: "bash", command })).toBeUndefined();

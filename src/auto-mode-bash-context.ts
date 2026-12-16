@@ -92,16 +92,18 @@ function cdTarget(part: string, fallback: string | undefined): string | undefine
 function cdLeavesWorkspace(command: string, cwd: string | undefined, literalCdAllowed = false): boolean {
   if (!cwd) return true;
   let dir = cwd;
-  const inner = bashInnerCommands(command);
-  // An unsplittable command can only change directory through a literal cd or pushd word.
-  if (inner === null) {
+  const inner = bashInnerCommands(command, { readSubstitutions: true });
+  // Quoted, escaped and pushd cd forms inside a substitution are visible only to the text check.
+  if (inner === null || command.includes("$(")) {
     const text = command.replace(/['"\\]/g, "");
-    if (!literalCdAllowed) return DIRECTORY_CHANGE.test(text);
     // Every cd or pushd word must name a literal directory inside the workspace.
-    return [...text.matchAll(DIRECTORY_CHANGE_TARGET)].some((match) => {
-      const target = match[1] && expandHome(match[1]);
-      return !target || UNRESOLVABLE_CD.test(target) || !isPathWithinCanonicalWorkingDirectory(resolve(cwd, target), cwd);
-    });
+    const leaves = literalCdAllowed
+      ? [...text.matchAll(DIRECTORY_CHANGE_TARGET)].some((match) => {
+          const target = match[1] && expandHome(match[1]);
+          return !target || UNRESOLVABLE_CD.test(target) || !isPathWithinCanonicalWorkingDirectory(resolve(cwd, target), cwd);
+        })
+      : DIRECTORY_CHANGE.test(text);
+    if (leaves || inner === null) return leaves;
   }
   for (const part of inner.commands) {
     const cd = part.match(CD_COMMAND);
@@ -196,7 +198,7 @@ export function buildAutoModeBashContext(
   // targetsWorkspace tolerates a literal in-workspace cd before an unsplittable command such as a heredoc.
   const staysLocal = !hasNetworkTarget && !cdLeavesWorkspace(command, cwd, true);
 
-  const inner = bashInnerCommands(command);
+  const inner = bashInnerCommands(command, { readSubstitutions: true });
   return {
     command: redact(command),
     workspaceLocal,

@@ -186,6 +186,61 @@ describe("bashInnerCommands: code that cannot be read", () => {
   });
 });
 
+describe("bashInnerCommands: plain substitutions as readable units (auto review)", () => {
+  const readable = { readSubstitutions: true };
+
+  it("reads a substitution body as its own unit in argument position", () => {
+    const result = bashInnerCommands("cat $(echo x)", readable);
+
+    expect(result).toMatchObject({ opaque: false, elevated: false });
+    expect(result?.commands).toEqual(expect.arrayContaining(["echo x"]));
+    expect(result?.commands).toHaveLength(2);
+  });
+
+  it("reads the assignment-and-pipeline pattern one unit per command", () => {
+    const result = bashInnerCommands(
+      'cd /work/project; f=$(find . -name "*.jsonl" -size +200k | head -1); jq -r .type "$f" | sort | uniq -c',
+      readable,
+    );
+
+    expect(result).toMatchObject({ opaque: false });
+    expect(result?.commands).toEqual(expect.arrayContaining([
+      "cd /work/project",
+      'find . -name "*.jsonl" -size +200k',
+      "head -1",
+      'jq -r .type "$f"',
+      "sort",
+      "uniq -c",
+    ]));
+    expect(result?.commands).toHaveLength(6);
+  });
+
+  it("returns a destructive body as a unit so rules and the model see it", () => {
+    expect(bashInnerCommands('echo "$(rm -rf build)"', readable)?.commands).toEqual(expect.arrayContaining(["rm -rf build"]));
+  });
+
+  it("reads nested substitutions up to depth two only", () => {
+    expect(bashInnerCommands("echo $(echo $(echo x))", readable)?.commands).toEqual(expect.arrayContaining(["echo x"]));
+    expect(bashInnerCommands("echo $(echo $(echo $(echo x)))", readable)).toBeNull();
+  });
+
+  it.each([
+    ["comment inside a substitution hides a later command", 'echo "$(printf safe # )\nprintf BODY_EXECUTED)"'],
+    ["backtick substitution", "echo `id`"],
+    ["process substitution", "cat <(ls)"],
+    ["substitution in command position", "$(echo rm) -rf x"],
+    ["uppercase assignment before a command", "PATH=$(getpath) ls"],
+    ["substitution as a redirect target", "echo hi > $(echo out)"],
+    ["body with an unbalanced quote", "cat $(echo 'x)"],
+  ])("stays unreadable for %s", (_label, command) => {
+    expect(bashInnerCommands(command, readable)).toBeNull();
+  });
+
+  it("keeps returning null for callers that do not opt in", () => {
+    expect(bashInnerCommands("cat $(echo x)")).toBeNull();
+  });
+});
+
 describe("bashInnerCommands: scope", () => {
   it.each([
     ["(cd src && ls)", true],

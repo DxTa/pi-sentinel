@@ -8,6 +8,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { dirname } from "node:path";
 
 import { isPermissionDecisionState } from "#src/permission-dialog";
 import {
@@ -206,6 +207,10 @@ export function cleanupPermissionForwardingLocationIfEmpty(
     location.requestsDir,
     `${location.label} permission forwarding requests`,
   );
+  // Responses and the session root stay while any request still waits for an answer.
+  if (existsSync(location.requestsDir)) {
+    return;
+  }
   tryRemoveDirectoryIfEmpty(
     logger,
     location.responsesDir,
@@ -246,6 +251,7 @@ export function writeJsonFileAtomic(
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
 
   try {
+    mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(tempPath, JSON.stringify(value), "utf-8");
     renameSync(tempPath, filePath);
   } catch (error) {

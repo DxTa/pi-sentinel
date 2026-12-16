@@ -23,3 +23,9 @@ More prompts for compound commands that hide ask-list commands in yolo mode, and
 ## Related
 
 - <!-- add links to relevant docs or code -->
+
+## Amendment 2026-12-16: plain substitutions are read; the cap counts distinct non-plumbing units
+
+- A plain `$(...)` body is read as its own unit for auto review, session approvals, decision keys and the cd check: `bashInnerCommands(command, { readSubstitutions: true })`. Backticks, `<(`, `>(`, substitutions in command position or as redirect targets, uppercase assignments and nesting deeper than 2 stay opaque or unreadable.
+- Only auto review, session rules and session suggestions pass the option. Yolo, sandbox bypass and git-push fallback keep the old behaviour.
+- The unit cap counts distinct, non-plumbing units (`cd`, `echo`, `head -N`, `tail -N` excluded). The 200-byte rule is unchanged. This supersedes "more than 8 inner commands" in the Decision above.

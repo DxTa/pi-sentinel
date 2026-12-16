@@ -79,7 +79,7 @@ export function patternKeyFor(input: {
   workspaceRelativePath?: string;
 }): string | undefined {
   if (input.toolName === "bash") {
-    const inner = bashInnerCommands(input.command ?? "");
+    const inner = bashInnerCommands(input.command ?? "", { readSubstitutions: true });
     if (!inner || inner.opaque) return undefined;
     const patterns = new Set(inner.commands.map((command) => suggestBashPattern(command) || "*"));
     return `bash:${[...patterns].sort().join("|") || "*"}`;
