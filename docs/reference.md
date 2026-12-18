@@ -71,6 +71,8 @@ Before `bash`, `web_fetch`, and MCP tool calls run, the egress scan checks the U
 
 The scan reads text only. It cannot see encoded data, DNS tunnels, or an upload done inside a script file.
 
+Secret detection is an in-process regex list (`src/secret-redaction.ts`). To scan a repository or CI run, use gitleaks or `trufflehog --no-verification` alongside pi-sentinel; TruffleHog verification sends found secrets to the provider.
+
 ## `auto` mode classifier
 
 pi-sentinel starts or reuses one shared, detached Node worker. It runs the Apache-2.0 Lion Warden classifier, pinned to revision `77888f617584758f904faefd6f38d4cf926f6d5d`. The model and tokenizer are not bundled; first startup downloads about 320 MB (the FP16 build; profile `lion-warden-fp16`) into `~/.pi/agent/runtime/pi-sentinel/auto-mode/models`, verifies SHA-256 hashes, and resumes interrupted downloads. The worker fails closed: unavailable or invalid model assets mean permission requests prompt. No Python is required.

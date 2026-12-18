@@ -4,6 +4,7 @@
 
 Standalone Git distribution prepared for `DxTa/pi-sentinel`.
 
+- Secret redaction and the egress scan now also cover GitHub fine-grained (`github_pat_`), `ghu_` and `ghr_` tokens, OpenAI project keys, Slack app and config tokens, more GitLab token types, age secret keys, DigitalOcean tokens, and SendGrid keys. Patterns adapted from gitleaks (MIT).
 - Shell secret files `secrets.sh`, `secrets.zsh`, `secrets.bash`, and `.secrets` now get the same value masking as `.env` files: reads show names with `****` values. Bash commands that name one of them have their whole output redacted. Edit results mask `details.diff` and `details.patch` for dotenv, secret, and protected credential targets, so values stay out of the session log. Pi's live edit preview is not masked.
 
 - `auto` and `yolo`: `docker`, `docker-compose` and `podman` commands run on the host and reach the daemon. They failed in SRT with Podman machine and other socket layouts. Endpoint overrides (`-H`, `--context`, `DOCKER_HOST=`, podman `--url`, `--connection`, `--remote`, `CONTAINER_HOST=`, `CONTAINER_CONNECTION=`) stay blocked. Their output is not redacted. `manual` keeps Docker in SRT and now routes Podman there too.
