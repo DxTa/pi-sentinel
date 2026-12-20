@@ -51,6 +51,7 @@ const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
   roBinds: [],
   rwBinds: [],
   hostFallbackCommands: [],
+  hostFallbackExactCommands: [],
   bypassCommands: ["*"],
   authExceptions: [],
 };
@@ -159,6 +160,7 @@ export function normalizeSandboxConfig(raw: unknown): SandboxConfig {
     roBinds: coerceStringList(r.roBinds),
     rwBinds: coerceStringList(r.rwBinds),
     hostFallbackCommands: coerceStringList(r.hostFallbackCommands),
+    hostFallbackExactCommands: coerceStringList(r.hostFallbackExactCommands),
     bypassCommands: Array.isArray(r.bypassCommands)
       ? (r.bypassCommands as string[]).map(String).filter((s) => s.length > 0)
       : [],

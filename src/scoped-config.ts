@@ -647,6 +647,30 @@ export function setHostFallbackCommand(
   }
 }
 
+export function persistSandboxHostFallbackExactToConfig(
+  configPath: string,
+  command: string,
+  workspaceRoot?: string,
+): JsonObject {
+  const targetPath = workspaceRoot
+    ? resolveConfinedConfigPath(configPath, workspaceRoot)
+    : configPath;
+  const current = readConfigForWrite(targetPath);
+  if (!current) throw new Error(`Failed to read sandbox config at '${configPath}'.`);
+  const sandbox = requireConfigObject(current.sandbox, "sandbox");
+  const nextConfig = {
+    ...current,
+    sandbox: {
+      ...sandbox,
+      hostFallbackExactCommands: dedupeStrings([...toStringArray(sandbox.hostFallbackExactCommands), command]),
+    },
+  };
+  if (!writeConfigFile(configPath, nextConfig, workspaceRoot)) {
+    throw new Error(`Failed to persist sandbox host fallback at '${configPath}'.`);
+  }
+  return nextConfig;
+}
+
 export function listYoloAskPatterns(configPath: string, workspaceRoot?: string): string[] {
   const targetPath = workspaceRoot
     ? resolveConfinedConfigPath(configPath, workspaceRoot)

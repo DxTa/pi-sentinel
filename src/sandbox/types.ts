@@ -74,6 +74,8 @@ export interface SandboxConfig {
   bypassCommands?: string[];
   /** Command prefixes (for example "docker build") that may run on the host after an approved sandbox block or SRT denial. */
   hostFallbackCommands?: string[];
+  /** Exact Bash commands (full string match) that may run on the host outside SRT, granted per project. */
+  hostFallbackExactCommands?: string[];
   /** Optional command-specific auth exception policy. */
   authExceptions?: SandboxAuthExceptionRule[];
 }

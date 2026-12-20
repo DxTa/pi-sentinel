@@ -157,6 +157,7 @@ import {
   resolveConfinedConfigPath,
   writeConfigFile,
   persistNetworkGrantToConfig,
+  persistSandboxHostFallbackExactToConfig,
   persistSandboxNetworkGrantToConfig,
   persistSandboxPathGrantToConfig,
   removeNetworkGrantFromConfig,
@@ -743,7 +744,8 @@ export async function resolveBashSandboxAccess(
     && (implicitAuth?.candidatePaths.length ?? 0) > 0
     && !implicitAuth?.needsSocketFallback
     && !(containerOnHost && implicitAuth?.kind === "docker-auth");
-  const hostFallbackGranted = isHostFallbackGranted(command, [...(config.hostFallbackCommands ?? []), ...getSessionHostFallbacks()]);
+  const hostFallbackGranted = (config.hostFallbackExactCommands ?? []).includes(command)
+    || isHostFallbackGranted(command, [...(config.hostFallbackCommands ?? []), ...getSessionHostFallbacks()]);
   const forceSrt = !hostFallbackGranted && (hasProtectedRead || dockerRequiresSrt || fileAuthRequiresSrt);
   const sandboxed = config.enabled
     && config.backend === "srt"
@@ -787,7 +789,7 @@ export async function resolveBashSandboxAccess(
       };
     }
     // Auto-approved config access (kube, gh, docker) runs on the host when SRT is unavailable.
-    if (implicitAuth && implicitAuth.autoApprove !== true && !isReadOnlyBashDiagnostic(command) && !(await implicitAuthIsGitPushOnly(command, repoRoot))) {
+    if (implicitAuth && implicitAuth.autoApprove !== true && !hostFallbackGranted && !isReadOnlyBashDiagnostic(command) && !(await implicitAuthIsGitPushOnly(command, repoRoot))) {
       return {
         protectedReadPaths,
         sandboxed,
@@ -860,7 +862,8 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
     reason: string,
     ctx: ExtensionContext,
     yoloHostRerun = false,
-  ): Promise<"allowed" | "denied"> => {
+    allowProject = false,
+  ): Promise<"allowed" | "allowed-project" | "denied"> => {
     const result = await promptSandboxGrant(ctx, {
       change: {
         type: "host-bypass",
@@ -872,8 +875,10 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
       allowPersistentScopes: false,
       allowSession: false,
       yoloHostRerun,
+      allowProjectHostBypass: allowProject,
     });
-    return result.action === "allow" ? "allowed" : "denied";
+    if (result.action !== "allow") return "denied";
+    return result.projectHostBypass ? "allowed-project" : "allowed";
   };
   const resolveHostCapabilityDecision = async (
     command: string,
@@ -1880,7 +1885,21 @@ export default function piPermissionSystemExtension(pi: ExtensionAPI): void {
     }
     if (hostRunBlock) {
       // Policy gates ran first; only then may a person approve running the blocked command on the host.
-      if (await resolveBlockedHostRun(hostRunBlock.command, hostRunBlock.reason, ctx, runtime.config.mode === "yolo") === "allowed") return undefined;
+      // Auto mode may also remember one exact SSH command for this project.
+      const allowProject = runtime.config.mode === "auto"
+        && !hostRunBlock.fallbackToSrt
+        && /^(?:\/[^\s]+\/)?ssh\s/.test(hostRunBlock.command)
+        && !/[\r\n;&|<>()`$]/.test(hostRunBlock.command);
+      const decision = await resolveBlockedHostRun(hostRunBlock.command, hostRunBlock.reason, ctx, runtime.config.mode === "yolo", allowProject);
+      if (decision === "allowed-project") {
+        try {
+          persistSandboxHostFallbackExactToConfig(getScopedConfigPath(getAgentDir(), ctx.cwd, "workspace"), hostRunBlock.command, ctx.cwd);
+        } catch {
+          return { block: true, reason: `Sandbox: failed to persist project approval; command blocked.\n${hostRunBlock.reason}` };
+        }
+        return undefined;
+      }
+      if (decision === "allowed") return undefined;
       if (!hostRunBlock.fallbackToSrt) return { block: true, reason: hostRunBlock.reason };
     }
     // A person already approved this call over a policy deny: ordinary external paths need no second dialog.

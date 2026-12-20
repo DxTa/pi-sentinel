@@ -18,6 +18,8 @@ export interface SandboxPromptResult {
   scope?: "workspace" | "global";
   /** Why a denial happened, for the model. Set by yolo, which never grants credential access. */
   reason?: string;
+  /** The user chose to remember this exact host-bypass command for the project. */
+  projectHostBypass?: boolean;
 }
 
 export interface SandboxPromptDetails {
@@ -33,11 +35,14 @@ export interface SandboxPromptDetails {
   unscannedRoots?: boolean;
   /** One-time host rerun of a workspace-only command the sandbox denied; the caller has checked its operands. */
   yoloHostRerun?: boolean;
+  /** A host-bypass request may be remembered for this project (one exact command). */
+  allowProjectHostBypass?: boolean;
 }
 
 const CHOICE_ONCE = "Allow once";
 const CHOICE_SESSION = "Allow for session";
 const CHOICE_WORKSPACE = "Allow for this workspace";
+const CHOICE_PROJECT = "Allow for this project";
 const CHOICE_GLOBAL = "Allow globally";
 const CHOICE_DENY = "Deny";
 
@@ -181,7 +186,7 @@ export async function promptSandboxGrant(
 
   const hasWorkspaceScope = Boolean(ctx.cwd) && allowPersistentScopes;
   const options = !allowSession
-    ? [CHOICE_ONCE, CHOICE_DENY]
+    ? [...(details.allowProjectHostBypass ? [CHOICE_PROJECT] : []), CHOICE_ONCE, CHOICE_DENY]
     : change.type === "auth-bypass" || !allowPersistentScopes
       ? [CHOICE_ONCE, CHOICE_SESSION, CHOICE_DENY]
       : [
@@ -232,6 +237,8 @@ export async function promptSandboxGrant(
       duration = "always";
       scope = "global";
       break;
+    case CHOICE_PROJECT:
+      return { action: "allow", duration: "once", projectHostBypass: true };
     default:
       return { action: "deny" };
   }

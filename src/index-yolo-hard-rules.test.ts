@@ -201,7 +201,7 @@ describe("yolo mode hard rules", () => {
   it.each(["rm notes.txt", "cd src && rm -rf build", "/bin/rm notes.txt"])("lets %s run inside the workspace without a dialog", async (command) => {
     const { run, context } = await setup("yolo");
 
-    expect((await run("bash", { command }))?.block).toBeUndefined();
+    expect(again?.block).toBeUndefined();
     expect(context.ui.select).not.toHaveBeenCalled();
   });
 
@@ -228,6 +228,31 @@ describe("yolo mode hard rules", () => {
     expect(context.ui.select).not.toHaveBeenCalled();
   });
 
+  it("offers a project-scoped grant for one exact SSH command when SRT is disabled in auto mode", async () => {
+    const { run, context } = await setup("auto");
+    const command = "ssh auroraho@192.168.0.243 'df -h'";
+    context.ui.select.mockResolvedValueOnce("Yes");
+    context.ui.select.mockResolvedValueOnce("Allow for this project");
+
+    const first = await run("bash", { command });
+    expect(first?.block).toBeUndefined();
+    expect(context.ui.select).toHaveBeenCalledTimes(2);
+    expect(context.ui.select.mock.calls[1]?.[1]).toContain("Allow for this project");
+
+    // A later identical command in this project skips the sandbox prompt; the ordinary Bash permission ask still applies.
+    context.ui.select.mockResolvedValueOnce("Yes");
+    const again = await run("bash", { command });
+    expect(again?.block).toBeUndefined();
+    expect(context.ui.select).toHaveBeenCalledTimes(3);
+    expect(context.ui.select.mock.calls[2]?.[1]).not.toContain("Allow for this project");
+
+    // A different remote command still prompts.
+    context.ui.select.mockResolvedValueOnce("Yes");
+    context.ui.select.mockResolvedValueOnce("Deny");
+    expect(await run("bash", { command: "ssh auroraho@192.168.0.243 'rm -rf /'" })).toMatchObject({ block: true });
+    expect(context.ui.select).toHaveBeenCalledTimes(5);
+    expect(context.ui.select.mock.calls[4]?.[1]).toContain("Allow for this project");
+  });
   it("prompts once for a git push to an SSH remote instead of blocking it when SRT is disabled", async () => {
     const { run, context, projectDir } = await setup("manual");
     await writeSshRemote(projectDir);
